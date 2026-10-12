@@ -17,7 +17,11 @@ class SentenceTransformerEmbedder:
         from sentence_transformers import SentenceTransformer  # slow import, only load when needed
         print(f"[embed] loading model {model_name} (first run downloads it)")
         self.model = SentenceTransformer(model_name)
-        self.dim = self.model.get_sentence_embedding_dimension()
+        # new name in sentence-transformers 6.x, old name as fallback
+        if hasattr(self.model, "get_embedding_dimension"):
+            self.dim = self.model.get_embedding_dimension()
+        else:
+            self.dim = self.model.get_sentence_embedding_dimension()
         self.name = model_name
 
     def embed(self, texts, batch_size=32):
