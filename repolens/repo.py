@@ -27,19 +27,26 @@ def repo_id(owner, name):
     return f"{owner}__{name}".lower()
 
 
-def clone_or_pull(url):
-    """shallow clone the repo, or pull if we already have it. returns (local_path, commit_sha)"""
+def clone_or_pull(url, ref=None):
+    """shallow clone the repo (or update it if we already have it). returns (local_path, commit_sha)
+
+    ref = a commit sha to pin to (the eval set uses this so line numbers never move).
+    ref=None = latest commit on the default branch"""
     owner, name = parse_repo_url(url)
-    local_path = config.REPOS_DIR / owner / name
+    local_path = config.repos_dir() / owner / name
     local_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if (local_path / ".git").exists():
-        print(f"[repo] already cloned, pulling latest: {local_path}")
-        subprocess.run(["git", "-C", str(local_path), "pull", "--depth", "1", "-q"], check=True)
-    else:
+    if not (local_path / ".git").exists():
         clone_url = f"https://github.com/{owner}/{name}.git"
         print(f"[repo] cloning {clone_url}")
         subprocess.run(["git", "clone", "--depth", "1", "-q", clone_url, str(local_path)], check=True)
+
+    # fetch exactly what we want and check it out.
+    # works for both "latest" and a pinned sha, and doesn't break on a detached HEAD like `git pull` would
+    wanted_ref = ref if ref else "HEAD"
+    print(f"[repo] fetching {owner}/{name} @ {wanted_ref[:12]}")
+    subprocess.run(["git", "-C", str(local_path), "fetch", "--depth", "1", "-q", "origin", wanted_ref], check=True)
+    subprocess.run(["git", "-C", str(local_path), "checkout", "-q", "-f", "FETCH_HEAD"], check=True)
 
     sha_result = subprocess.run(
         ["git", "-C", str(local_path), "rev-parse", "HEAD"],

@@ -6,6 +6,7 @@ HashingEmbedder = offline fallback for tests / CI. bag-of-tokens, way worse, but
 
 import hashlib
 import re
+from functools import lru_cache
 
 import numpy as np
 
@@ -64,7 +65,9 @@ class HashingEmbedder:
         return all_vectors
 
 
+@lru_cache(maxsize=4)
 def get_embedder(model_name=None):
+    """cached, so asking 100 eval questions doesn't reload the model 100 times"""
     chosen_model = model_name or config.EMBED_MODEL
     if chosen_model == "hashing":
         return HashingEmbedder()

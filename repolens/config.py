@@ -3,18 +3,50 @@
 import os
 from pathlib import Path
 
-# where we keep cloned repos + the local vector db
+# where we keep cloned repos + the local vector db + bm25 indexes
+# (paths are functions so the eval runner can point everything at a separate folder)
 DATA_DIR = Path(os.environ.get("REPOLENS_DATA_DIR", Path.home() / ".repolens"))
-REPOS_DIR = DATA_DIR / "repos"
-QDRANT_DIR = DATA_DIR / "qdrant"
+
+
+def repos_dir():
+    return DATA_DIR / "repos"
+
+
+def qdrant_dir():
+    return DATA_DIR / "qdrant"
+
+
+def bm25_dir():
+    return DATA_DIR / "bm25"
+
+
+def manifest_path():
+    return DATA_DIR / "manifest.json"
+
+
+def use_data_dir(new_dir):
+    """switch every path at once (eval uses its own folder so it doesn't touch your normal index)"""
+    global DATA_DIR
+    DATA_DIR = Path(new_dir)
+
 
 # embedding model (downloaded from Hugging Face on first run)
 # "hashing" = offline test embedder, no download, way worse quality
 EMBED_MODEL = os.environ.get("REPOLENS_EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 
+# cross-encoder reranker (~90 MB, runs fine on CPU)
+# try "BAAI/bge-reranker-base" (~1.1 GB) if you want a stronger one
+# "none" = skip reranking (hybrid-rerank then behaves like hybrid)
+RERANK_MODEL = os.environ.get("REPOLENS_RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+
 # ollama settings - run `ollama pull qwen2.5-coder:7b` first
 OLLAMA_URL = os.environ.get("REPOLENS_OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("REPOLENS_OLLAMA_MODEL", "qwen2.5-coder:7b")
+OLLAMA_NUM_CTX = int(os.environ.get("REPOLENS_OLLAMA_NUM_CTX", "8192"))  # context window in tokens
+
+# agent
+AGENT_MAX_STEPS = 6          # max tool-calling rounds before we force a final answer
+AGENT_TOOL_RESULT_CHARS = 3500  # cap each tool result so a 7B model's context doesn't overflow
 
 # chunking
 MAX_CHUNK_LINES = 80       # functions longer than this get split into windows
@@ -22,7 +54,12 @@ FIXED_CHUNK_CHARS = 1500   # only used by the baseline fixed-size chunker
 FIXED_CHUNK_OVERLAP = 200
 
 # retrieval
-TOP_K = 8
+TOP_K = 8                  # how many chunks the LLM sees
+CANDIDATES = 30            # how many each retriever (vector / bm25) brings to the fusion step
+RRF_K = 60                 # standard constant from the RRF paper, bigger = flatter ranking
+RERANK_MAX_CHARS = 2000    # cross-encoders only read ~512 tokens anyway
+DEFAULT_MODE = "hybrid-rerank"
+MODES = ["vector", "bm25", "hybrid", "hybrid-rerank"]
 
 # skip junk folders / files we never want to index
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "__pycache__", "dist", "build", ".tox", ".mypy_cache"}

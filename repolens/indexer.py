@@ -1,33 +1,33 @@
-"""Glue: clone -> chunk -> embed -> store. Also the query side: embed question -> search."""
+"""Glue for the index side: clone -> chunk -> embed -> store vectors + BM25."""
 
 import json
 import time
 
-from repolens import config, store
+from repolens import bm25, config, store
 from repolens.chunker import SUPPORTED_EXTENSIONS, chunk_file
 from repolens.embedder import get_embedder
 from repolens.repo import clone_or_pull, iter_source_files, parse_repo_url, repo_id
 
-MANIFEST_PATH = config.DATA_DIR / "manifest.json"
 
-
-def _load_manifest():
-    if not MANIFEST_PATH.exists():
+def load_manifest():
+    path = config.manifest_path()
+    if not path.exists():
         return {}
-    return json.loads(MANIFEST_PATH.read_text())
+    return json.loads(path.read_text())
 
 
 def _save_manifest(manifest):
-    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2))
+    path = config.manifest_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(manifest, indent=2))
 
 
-def index_repo(url, strategy="ast", embed_model=None, include_tests=False):
+def index_repo(url, strategy="ast", embed_model=None, include_tests=False, ref=None):
     started_at = time.time()
     owner, name = parse_repo_url(url)
     repo_key = repo_id(owner, name)
 
-    local_path, commit_sha = clone_or_pull(url)
+    local_path, commit_sha = clone_or_pull(url, ref=ref)
 
     # 1) chunk every supported file
     all_chunks = []
@@ -43,20 +43,27 @@ def index_repo(url, strategy="ast", embed_model=None, include_tests=False):
     unique_chunks = list({chunk.chunk_id: chunk for chunk in all_chunks}.values())
     print(f"[index] {file_count} files -> {len(unique_chunks)} chunks ({strategy})")
     if not unique_chunks:
-        raise RuntimeError("no supported source files found (week 1 only handles .py)")
+        raise RuntimeError("no supported source files found (only .py for now)")
 
     # 2) embed
+    embed_started_at = time.time()
     embedder = get_embedder(embed_model)
     texts_to_embed = [chunk.embedding_text() for chunk in unique_chunks]
     vectors = embedder.embed(texts_to_embed)
+    embed_seconds = time.time() - embed_started_at
 
-    # 3) store
+    # 3) store vectors
     collection = store.collection_name(repo_key, strategy)
     store.recreate_collection(collection, embedder.dim)
     store.upsert_chunks(collection, unique_chunks, vectors)
 
+    # 4) keyword index over the exact same chunks
+    payloads = [store.chunk_payload(chunk) for chunk in unique_chunks]
+    bm25.build_and_save(collection, payloads)
+    bm25.forget(collection)
+
     elapsed_seconds = round(time.time() - started_at, 1)
-    manifest = _load_manifest()
+    manifest = load_manifest()
     manifest[collection] = {
         "repo": f"{owner}/{name}",
         "strategy": strategy,
@@ -65,29 +72,8 @@ def index_repo(url, strategy="ast", embed_model=None, include_tests=False):
         "files": file_count,
         "chunks": len(unique_chunks),
         "index_seconds": elapsed_seconds,
+        "embed_seconds": round(embed_seconds, 1),
     }
     _save_manifest(manifest)
     print(f"[index] done in {elapsed_seconds}s -> collection {collection}")
     return manifest[collection]
-
-
-def retrieve(url, question, strategy="ast", top_k=config.TOP_K):
-    owner, name = parse_repo_url(url)
-    collection = store.collection_name(repo_id(owner, name), strategy)
-    manifest = _load_manifest()
-    if collection not in manifest:
-        raise RuntimeError(f"{owner}/{name} isn't indexed with strategy '{strategy}' yet. run `index` first")
-
-    # must use the same embedder the index was built with, or the vectors mean nothing
-    embedder = get_embedder(manifest[collection]["embed_model"])
-    query_vector = embedder.embed([question])[0]
-    hits = store.search(collection, query_vector, top_k=top_k)
-
-    # attach a github link so citations are clickable
-    commit_sha = manifest[collection]["commit"]
-    for hit in hits:
-        hit["url"] = (
-            f"https://github.com/{owner}/{name}/blob/{commit_sha}/{hit['file_path']}"
-            f"#L{hit['start_line']}-L{hit['end_line']}"
-        )
-    return hits

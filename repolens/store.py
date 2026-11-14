@@ -12,26 +12,51 @@ from qdrant_client.models import Distance, PointStruct, VectorParams
 from repolens import config
 
 _client = None
+_client_path = None
 
 
 def get_client():
-    global _client
+    """one client per qdrant folder. if config.DATA_DIR changed (eval does that) we reopen"""
+    global _client, _client_path
+    wanted_path = str(config.qdrant_dir())
+    if _client is not None and _client_path != wanted_path:
+        _close_client()
     if _client is None:
-        config.QDRANT_DIR.mkdir(parents=True, exist_ok=True)
-        _client = QdrantClient(path=str(config.QDRANT_DIR))
-        atexit.register(_close_client)  # close cleanly, otherwise qdrant spams errors on exit
+        config.qdrant_dir().mkdir(parents=True, exist_ok=True)
+        _client = QdrantClient(path=wanted_path)
+        _client_path = wanted_path
     return _client
 
 
 def _close_client():
-    global _client
+    global _client, _client_path
     if _client is not None:
         _client.close()
         _client = None
+        _client_path = None
+
+
+atexit.register(_close_client)  # close cleanly, otherwise qdrant spams errors on exit
 
 
 def collection_name(repo_key, strategy):
     return f"{repo_key}__{strategy}"
+
+
+def chunk_payload(chunk):
+    """everything we need to show a hit later, without re-reading the file"""
+    return {
+        "chunk_id": chunk.chunk_id,
+        "file_path": chunk.file_path,
+        "start_line": chunk.start_line,
+        "end_line": chunk.end_line,
+        "code": chunk.code,
+        "kind": chunk.kind,
+        "symbol": chunk.symbol,
+        "signature": chunk.signature,
+        "parent_class": chunk.parent_class,
+        "embedding_text": chunk.embedding_text(),
+    }
 
 
 def recreate_collection(name, dim):
@@ -45,16 +70,7 @@ def upsert_chunks(name, chunks, vectors, batch_size=256):
     client = get_client()
     points = []
     for chunk, vector in zip(chunks, vectors):
-        payload = {
-            "file_path": chunk.file_path,
-            "start_line": chunk.start_line,
-            "end_line": chunk.end_line,
-            "code": chunk.code,
-            "kind": chunk.kind,
-            "symbol": chunk.symbol,
-            "signature": chunk.signature,
-            "parent_class": chunk.parent_class,
-        }
+        payload = chunk_payload(chunk)
         # qdrant wants int or uuid ids, so turn our md5 into a uuid
         point_id = str(uuid.UUID(chunk.chunk_id))
         points.append(PointStruct(id=point_id, vector=vector.tolist(), payload=payload))
@@ -70,6 +86,9 @@ def search(name, query_vector, top_k=config.TOP_K):
     for point in response.points:
         hit = dict(point.payload)
         hit["score"] = float(point.score)
+        if "chunk_id" not in hit:
+            # indexes built in week 1 didn't store chunk_id -> rebuild it from the point id
+            hit["chunk_id"] = uuid.UUID(str(point.id)).hex
         results.append(hit)
     return results
 

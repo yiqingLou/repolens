@@ -1,4 +1,4 @@
-"""Talk to the LLM. Ollama for now; later add Groq / Gemini behind the same function."""
+"""Talk to the LLM. Ollama for now; later add Groq / Gemini behind the same chat() function."""
 
 import requests
 
@@ -9,6 +9,31 @@ Rules:
 - Answer ONLY from the code snippets provided. If they don't contain the answer, say so.
 - Cite every claim with the snippet's citation in square brackets, like [src/app/auth.py:12-40].
 - Be concise. Prefer pointing to the exact function over long explanations."""
+
+
+def chat(messages, tools=None, model=None, timeout=300):
+    """one round trip to Ollama. returns the assistant message dict
+        ({"role": "assistant", "content": "...", "tool_calls": [...] maybe})"""
+    chosen_model = model or config.OLLAMA_MODEL
+    request_body = {
+        "model": chosen_model,
+        "messages": messages,
+        "stream": False,
+        # num_ctx matters: ollama's default window is small and silently cuts off long prompts
+        "options": {"temperature": 0.1, "num_ctx": config.OLLAMA_NUM_CTX},
+    }
+    if tools:
+        request_body["tools"] = tools
+
+    try:
+        response = requests.post(f"{config.OLLAMA_URL}/api/chat", json=request_body, timeout=timeout)
+    except requests.ConnectionError:
+        raise RuntimeError(
+            f"can't reach Ollama at {config.OLLAMA_URL}. start it with `ollama serve` "
+            f"and pull the model with `ollama pull {chosen_model}`"
+        )
+    response.raise_for_status()
+    return response.json()["message"]
 
 
 def build_prompt(question, hits):
@@ -22,25 +47,11 @@ def build_prompt(question, hits):
     return f"Code snippets:\n\n{all_snippets}\n\nQuestion: {question}\nAnswer (with citations):"
 
 
-def ask_ollama(question, hits, model=None, timeout=180):
-    chosen_model = model or config.OLLAMA_MODEL
-    user_prompt = build_prompt(question, hits)
-    request_body = {
-        "model": chosen_model,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        "stream": False,
-        "options": {"temperature": 0.1},
-    }
-    try:
-        response = requests.post(f"{config.OLLAMA_URL}/api/chat", json=request_body, timeout=timeout)
-    except requests.ConnectionError:
-        raise RuntimeError(
-            f"can't reach Ollama at {config.OLLAMA_URL}. start it with `ollama serve` "
-            f"and pull the model with `ollama pull {chosen_model}`"
-        )
-    response.raise_for_status()
-    response_json = response.json()
-    return response_json["message"]["content"]
+def ask_ollama(question, hits, model=None):
+    """single-shot RAG: one retrieval, one LLM call"""
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": build_prompt(question, hits)},
+    ]
+    reply = chat(messages, model=model)
+    return reply.get("content", "")
