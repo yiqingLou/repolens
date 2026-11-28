@@ -25,7 +25,7 @@ jobs:
           pip install -r ci-requirements.txt
 
       - name: Unit tests
-        run: pytest -q
+        run: python -m pytest -q
 
       # regression gate: keyword + call graph retrieval on all 140 questions.
       # needs no ML model, so it is fast and gives the same numbers every run.
