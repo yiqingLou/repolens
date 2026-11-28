@@ -167,7 +167,7 @@ export function App() {
     const controller = new AbortController();
     abortRef.current = controller;
     const path = askedMode === "agent" ? "/api/agent" : "/api/ask";
-    const body = askedMode === "agent" ? { repo, question: trimmed } : { repo, question: trimmed, mode: "graph" };
+    const body = { repo, question: trimmed }; // the server picks its default search mode
 
     try {
       await streamAnswer(

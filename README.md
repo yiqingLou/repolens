@@ -14,10 +14,13 @@ index:  repo URL -> git clone -> tree-sitter chunks (one per function / method /
                  -> BM25 keyword index over the same chunks
                  -> call graph (who calls what) -> SQLite
 
-ask:    question -> vector top 30 + BM25 top 30 -> Reciprocal Rank Fusion
-                 -> + callers/callees of the top 10 (call graph)
-                 -> cross-encoder rerank -> top 8 -> Ollama answers with [file:line] citations
+ask:    question -> BM25 top 30 -> + call graph -> top 8 -> LLM answers with [file:line] citations
         "who calls X?" / "what does X call?" -> answered straight from the call graph
+        (default. the benchmark below is why: this beat the neural pipeline)
+
+        optional full pipeline (--mode graph):
+        question -> vector top 30 + BM25 top 30 -> Reciprocal Rank Fusion
+                 -> + callers/callees of the top 10 -> cross-encoder rerank -> top 8
 
 agent:  question -> LLM calls tools in a loop (search_code, read_file, grep, find_references, call_graph, list_files)
                  -> answers once it has evidence, with [file:line] citations
@@ -45,8 +48,8 @@ Retrieval uses it two ways: neighbors of the top hits join the rerank candidates
 | `bm25` | keyword only; code-aware tokenizer splits `resolve_redirects` / `resolveRedirects` into words and stems them |
 | `hybrid` | vector + BM25, merged with Reciprocal Rank Fusion |
 | `hybrid-rerank` | hybrid, then a cross-encoder re-scores the fused top 30 |
-| `graph` (default) | hybrid-rerank + call graph expansion + relationship-question routing; falls back to `hybrid-rerank` if the index has no graph |
-| `keyword-graph` | BM25 + call graph only: no embedding model, no reranker. Fits a tiny server. An index built with `REPOLENS_EMBED_MODEL=none` (lite mode) always behaves like this. |
+| `graph` | hybrid-rerank + call graph expansion + relationship-question routing; falls back to `hybrid-rerank` if the index has no graph |
+| `keyword-graph` (default) | BM25 + call graph only: no embedding model, no reranker. Best scores on the benchmark at about 2 ms per query. An index built with `REPOLENS_EMBED_MODEL=none` (lite mode) always behaves like this. |
 
 ### Chunking (`--strategy`)
 
@@ -161,9 +164,9 @@ ollama pull qwen2.5-coder:7b
 # index a repo (first run downloads the embedding model, ~90 MB)
 python -m repolens index psf/requests
 
-# retrieval only - fast, no LLM. first run downloads the reranker, ~90 MB
+# retrieval only - fast, no LLM
 python -m repolens search psf/requests "how are redirects resolved?"
-python -m repolens search psf/requests "how are redirects resolved?" --mode vector   # compare
+python -m repolens search psf/requests "how are redirects resolved?" --mode graph    # full neural pipeline, for comparison
 
 # single-shot answer with citations + GitHub links
 python -m repolens ask psf/requests "how are redirects resolved?"
@@ -208,28 +211,46 @@ A hit = a retrieved chunk in the same file whose lines overlap a ground-truth ra
 
 ### Results
 
-140 questions, 7 repos, k = 8. The two keyword rows need no ML model, so they are exact and reproducible on any machine (CI re-runs them on every push). The rows that use the embedding model and reranker are produced by the `Eval (real models)` GitHub Actions workflow; copy them in from its run summary.
+140 questions, 7 repos, k = 8. Embedding model `all-MiniLM-L6-v2`, reranker `ms-marco-MiniLM-L-6-v2`, run on a GitHub Actions runner by the `Eval (real models)` workflow. Latency is retrieval only, on that runner's CPU.
 
 | Config | Recall@1 | Recall@8 | MRR | p50 ms |
 | --- | --- | --- | --- | --- |
-| A. Fixed-size chunks + vector (baseline) | | | | |
-| B. AST chunks + vector | | | | |
+| A. Fixed-size chunks + vector (baseline) | 33% | 78% | 0.481 | 10 |
+| B. AST chunks + vector | 31% | 74% | 0.455 | 11 |
 | B2. AST chunks + BM25 only | 51% | 85% | 0.630 | 1 |
-| C0. AST chunks + hybrid (RRF) | | | | |
-| C. AST chunks + hybrid + rerank | | | | |
-| D. C + call graph | | | | |
-| L. Lite: BM25 + call graph, no ML models | 62% | 87% | 0.703 | 2 |
+| C0. AST chunks + hybrid (RRF) | 46% | 84% | 0.597 | 13 |
+| C. AST chunks + hybrid + rerank | 44% | 82% | 0.563 | 1997 |
+| D. C + call graph | 56% | 84% | 0.650 | 2188 |
+| **L. BM25 + call graph, no ML models** | **62%** | **87%** | **0.703** | **2** |
 
-What the call graph adds on top of BM25 (B2 vs L), Recall@8 by question type:
+Recall@8 by question type:
 
 | Config | location (56) | understanding (49) | relationship (35) |
 | --- | --- | --- | --- |
+| A | 75% | 80% | 80% |
+| B | 70% | 84% | 66% |
 | B2 | 84% | 92% | 77% |
+| C0 | 86% | 86% | 80% |
+| C | 79% | 84% | 86% |
+| D | 80% | 84% | 91% |
 | L | 84% | 90% | 89% |
 
-The gain is where it should be: "who calls X" / "what does X call" questions go from 77% to 89%, and Recall@1 overall from 51% to 62%. One understanding question got worse (a question worded like a relationship question was routed to the graph).
+**What the benchmark showed**
 
-A caveat on these numbers: the questions were written by reading the code, so their wording probably shares more vocabulary with the source than real users' questions would. That favors keyword search. Two thirds of the questions avoid naming the function they are about, which limits the effect but doesn't remove it.
+The plan was the standard RAG recipe: embeddings, hybrid search, a reranker. The numbers said otherwise.
+
+- **Keyword search beat vector search by a wide margin** (Recall@1 51% vs 31%). Code is full of exact names, and BM25 with a code-aware tokenizer matches them directly.
+- **Adding vectors to BM25 didn't help** (C0 84% vs B2 85%), and **the reranker made things worse and 150x slower** (C vs C0: Recall@1 46% to 44%, 13 ms to 2 s).
+- **The call graph was the one change that helped everywhere.** On relationship questions it lifts Recall@8 to about 90% whether it's added to the neural pipeline (C 86% to D 91%) or to plain BM25 (B2 77% to L 89%).
+- **So the simplest config is the default**: BM25 + call graph (L) has the best Recall@1, Recall@8 and MRR, needs no model, and answers in 2 ms.
+
+**Why, and what this doesn't prove**
+
+- The two models are general-purpose (sentence similarity, web search), not trained on code. A code-specific embedding model or reranker might change the picture; that's untested here.
+- The questions were written by reading the code, so their wording shares more vocabulary with the source than real users' questions would. That favors BM25. Two thirds of the questions avoid naming the function they're about, which limits the effect but doesn't remove it.
+- A hit means "a retrieved chunk overlaps the ground-truth lines". Fixed-size chunks are bigger, so they overlap more easily. That is part of why A edges out B, and it means A vs B is not a clean comparison of chunking quality.
+
+The two keyword rows (B2, L) use no model, so they are exactly reproducible: CI re-runs them on every push and fails if Recall@8 drops below 82%.
 
 | Method | Answer hit | Cite prec. | Avg tool calls |
 | --- | --- | --- | --- |

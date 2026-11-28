@@ -5,10 +5,11 @@ modes:
   bm25           keyword only
   hybrid         vector top 30 + bm25 top 30, merged with Reciprocal Rank Fusion
   hybrid-rerank  hybrid, then a cross-encoder re-scores the fused top 30
-  graph          hybrid-rerank + call graph (default):
+  graph          hybrid-rerank + call graph:
                    1. callers/callees of the top 10 fused hits join the rerank candidates
                    2. "who calls X" / "what does X call" questions get answered straight from the graph
-  keyword-graph  BM25 + call graph only. no embedding model, no reranker -> runs on a tiny server.
+  keyword-graph  BM25 + call graph only (default). no embedding model, no reranker.
+                 best scores on our benchmark AND ~2 ms instead of ~2 s, see README "Results".
                  (an index built with REPOLENS_EMBED_MODEL=none always behaves like this)
 """
 

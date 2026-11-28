@@ -81,7 +81,10 @@ TOP_K = 8                  # how many chunks the LLM sees
 CANDIDATES = 30            # how many each retriever (vector / bm25) brings to the fusion step
 RRF_K = 60                 # standard constant from the RRF paper, bigger = flatter ranking
 RERANK_MAX_CHARS = 2000    # cross-encoders only read ~512 tokens anyway
-DEFAULT_MODE = "graph"
+# default = keyword search + call graph. on the 140-question benchmark it beat the full neural pipeline
+# (Recall@1 62% vs 56%) at ~1000x lower latency, so that's what runs unless you ask for another mode.
+# set REPOLENS_DEFAULT_MODE=graph to get embeddings + reranker + call graph back
+DEFAULT_MODE = os.environ.get("REPOLENS_DEFAULT_MODE", "keyword-graph")
 MODES = ["vector", "bm25", "hybrid", "hybrid-rerank", "graph", "keyword-graph"]
 
 # call graph mode

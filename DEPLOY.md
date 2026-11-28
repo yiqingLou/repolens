@@ -4,17 +4,17 @@ This puts a public demo online at zero cost: one Docker container that serves bo
 
 ## What gets deployed
 
-The public demo runs in **lite mode**:
+The public demo runs in **lite mode**: keyword (BM25) + call graph search, with no ML model on the server.
 
-| | Local (full) | Public demo (lite) |
+| | Local | Public demo (lite) |
 | --- | --- | --- |
-| Search | embeddings + BM25 + call graph + reranker | BM25 + call graph |
-| ML models on the server | 2 (about 1.5 GB of RAM with PyTorch) | none |
-| Memory | 2 GB+ | about 130 MB with 7 repos loaded |
+| Search | BM25 + call graph by default; embeddings + reranker available with `--mode graph` | BM25 + call graph |
+| ML models on the server | optional (about 1.5 GB of RAM with PyTorch) | none |
+| Memory | 2 GB+ if the models are loaded | about 130 MB with 7 repos loaded |
 | LLM | Ollama on your machine | free cloud API (Groq, Gemini, ...) |
 | Repos | any, added from the UI | a fixed list, indexed when the image is built |
 
-Why lite: free hosts give about 512 MB of RAM and a fraction of a CPU, and PyTorch alone doesn't fit. Lite mode needs no ML model, so it does. On the 140-question benchmark lite mode scores Recall@8 87% (see the README), so the demo is still useful; the full pipeline stays available locally.
+Lite mode is not a downgrade in search quality: on the 140-question benchmark, BM25 + call graph scored higher than the full neural pipeline (Recall@8 87% vs 84%, see the README), which is why it is also the local default. What the demo gives up is indexing new repos from the UI. It skips the models because free hosts give about 512 MB of RAM and PyTorch alone doesn't fit.
 
 Why a fixed repo list: free hosts wipe the disk on every restart. The index is built into the image (`deploy/starter_repos.txt`), so it survives restarts. Edit that file to change which repos the demo offers.
 

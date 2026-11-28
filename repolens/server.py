@@ -54,14 +54,14 @@ class AddRepoRequest(BaseModel):
 class SearchRequest(BaseModel):
     repo: str = Field(min_length=3, max_length=200)
     question: str = Field(min_length=1, max_length=config.MAX_QUESTION_CHARS)
-    mode: Literal["vector", "bm25", "hybrid", "hybrid-rerank", "graph"] = config.DEFAULT_MODE
+    mode: Literal["vector", "bm25", "hybrid", "hybrid-rerank", "graph", "keyword-graph"] = config.DEFAULT_MODE
     top_k: int = Field(default=config.TOP_K, ge=1, le=20)
 
 
 class AskRequest(BaseModel):
     repo: str = Field(min_length=3, max_length=200)
     question: str = Field(min_length=1, max_length=config.MAX_QUESTION_CHARS)
-    mode: Literal["vector", "bm25", "hybrid", "hybrid-rerank", "graph"] = config.DEFAULT_MODE
+    mode: Literal["vector", "bm25", "hybrid", "hybrid-rerank", "graph", "keyword-graph"] = config.DEFAULT_MODE
 
 
 class AgentRequest(BaseModel):
