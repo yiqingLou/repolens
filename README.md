@@ -1,30 +1,51 @@
 # RepoLens
 
-Ask questions about any GitHub repo in plain English. Answers cite exact files and line numbers.
+[![CI](https://github.com/yiqingLou/repolens/actions/workflows/ci.yml/badge.svg)](https://github.com/yiqingLou/repolens/actions/workflows/ci.yml)
 
-> Status: **Week 5 — ready to deploy.** Cloud LLM support, rate limiting, incremental indexing, CI, and a one-container public demo. See [DEPLOY.md](DEPLOY.md).
+Ask questions about any GitHub repo in plain English. Every answer cites the exact file and lines it came from, linked to GitHub at the indexed commit.
 
-Languages: **Python, JavaScript, TypeScript** (`.py .js .jsx .mjs .cjs .ts .tsx`).
+- **Function-level indexing** with tree-sitter (Python, JavaScript, TypeScript), not fixed-size text chunks
+- **A call graph** built at index time, so "who calls this?" is a lookup instead of a guess
+- **Two answer modes**: one search then an answer, or an agent that explores the repo with tools
+- **A 140-question benchmark** over 7 open-source repos that every retrieval change is measured against
+- **Runs free**: local model through Ollama, or any OpenAI-compatible cloud API; the public demo fits a 512 MB instance
+
+## The result that shaped the design
+
+I started with the standard RAG recipe (embeddings, hybrid search, a reranker) and built the benchmark to tune it. The benchmark said the recipe was the wrong tool for code search:
+
+| Retrieval | Recall@1 | Recall@8 | Latency (p50) |
+| --- | --- | --- | --- |
+| Embeddings only | 31% | 74% | 11 ms |
+| Embeddings + BM25 + reranker | 44% | 82% | 2 s |
+| Embeddings + BM25 + reranker + call graph | 56% | 84% | 2 s |
+| **BM25 + call graph (no ML models)** | **62%** | **87%** | **2 ms** |
+
+Keyword search with a code-aware tokenizer plus a call graph beat the neural pipeline on every metric, about 1000x faster, so that is the default. The neural pipeline is still in the repo (`--mode graph`) and in the benchmark. Full numbers, per-question-type breakdown and the caveats are under [Results](#results).
 
 ## How it works
 
+```mermaid
+flowchart LR
+  subgraph idx["Index (once per repo, incremental after that)"]
+    repo[GitHub repo] --> chunks["tree-sitter:<br/>one chunk per function"]
+    chunks --> keywords[BM25 keyword index]
+    chunks --> callgraph[("Call graph<br/>SQLite")]
+    chunks -. optional .-> vectors[("Embeddings<br/>Qdrant")]
+  end
+  subgraph qry["Question"]
+    question[Question] --> search[BM25 top 30]
+    search --> expand["Call graph:<br/>add callers / callees,<br/>route who-calls-X"]
+    expand --> llm["LLM<br/>Ollama or cloud API"]
+    llm --> answer["Answer with<br/>file:line citations"]
+  end
+  keywords --> search
+  callgraph --> expand
 ```
-index:  repo URL -> git clone -> tree-sitter chunks (one per function / method / class / type)
-                 -> embeddings -> local Qdrant
-                 -> BM25 keyword index over the same chunks
-                 -> call graph (who calls what) -> SQLite
 
-ask:    question -> BM25 top 30 -> + call graph -> top 8 -> LLM answers with [file:line] citations
-        "who calls X?" / "what does X call?" -> answered straight from the call graph
-        (default. the benchmark below is why: this beat the neural pipeline)
+Agent mode replaces the single search with a loop: the LLM calls tools (`search_code`, `read_file`, `grep`, `find_references`, `call_graph`, `list_files`) until it has evidence, then answers with citations.
 
-        optional full pipeline (--mode graph):
-        question -> vector top 30 + BM25 top 30 -> Reciprocal Rank Fusion
-                 -> + callers/callees of the top 10 -> cross-encoder rerank -> top 8
-
-agent:  question -> LLM calls tools in a loop (search_code, read_file, grep, find_references, call_graph, list_files)
-                 -> answers once it has evidence, with [file:line] citations
-```
+The optional full pipeline (`--mode graph`) is: vector top 30 + BM25 top 30, merged with Reciprocal Rank Fusion, plus call graph neighbors, then a cross-encoder reranker.
 
 ### Call graph
 
@@ -144,7 +165,7 @@ Off by default, so local use is never limited. With `REPOLENS_RATE_LIMIT=on` the
 
 ## CI
 
-- `.github/workflows/ci.yml` (every push): unit tests, web lint + build, and a retrieval regression gate that runs the two keyword configs on all 140 questions and fails if Recall@8 drops below 82%.
+- `.github/workflows/ci.yml` (every push): unit tests, web lint + build, a retrieval regression gate that runs the two keyword configs on all 140 questions and fails if Recall@8 drops below 82%, and a job that builds the Docker image, starts it under a 512 MB memory limit and smoke-tests it.
 - `.github/workflows/eval.yml` (when retrieval code or the question set changes, or on demand): the full benchmark with the real embedding model and reranker. The results table appears on the workflow run page.
 
 ## Setup
@@ -211,7 +232,7 @@ A hit = a retrieved chunk in the same file whose lines overlap a ground-truth ra
 
 ### Results
 
-140 questions, 7 repos, k = 8. Embedding model `all-MiniLM-L6-v2`, reranker `ms-marco-MiniLM-L-6-v2`, run on a GitHub Actions runner by the `Eval (real models)` workflow. Latency is retrieval only, on that runner's CPU.
+140 questions, 7 repos, k = 8. Embedding model `all-MiniLM-L6-v2`, reranker `ms-marco-MiniLM-L-6-v2`, run on a GitHub Actions runner by the `Eval (real models)` workflow. Latency is retrieval only, on that runner's CPU; the reranker rows vary between about 2 and 3.5 seconds from run to run, the quality numbers were identical across runs.
 
 | Config | Recall@1 | Recall@8 | MRR | p50 ms |
 | --- | --- | --- | --- | --- |
@@ -219,8 +240,8 @@ A hit = a retrieved chunk in the same file whose lines overlap a ground-truth ra
 | B. AST chunks + vector | 31% | 74% | 0.455 | 11 |
 | B2. AST chunks + BM25 only | 51% | 85% | 0.630 | 1 |
 | C0. AST chunks + hybrid (RRF) | 46% | 84% | 0.597 | 13 |
-| C. AST chunks + hybrid + rerank | 44% | 82% | 0.563 | 1997 |
-| D. C + call graph | 56% | 84% | 0.650 | 2188 |
+| C. AST chunks + hybrid + rerank | 44% | 82% | 0.563 | ~2000 |
+| D. C + call graph | 56% | 84% | 0.650 | ~2200 |
 | **L. BM25 + call graph, no ML models** | **62%** | **87%** | **0.703** | **2** |
 
 Recall@8 by question type:
@@ -300,4 +321,4 @@ Dockerfile, render.yaml    one-container public demo (see DEPLOY.md)
 - [x] Week 3: call graph + 1-hop expansion, JS/TS support, config D
 - [x] Week 4: FastAPI + Next.js UI
 - [x] Week 5: cloud LLM providers, incremental indexing, rate limits, CI evals, lite mode + Docker deploy
-- [ ] Week 6: launch
+- [ ] Week 6: launch (README done; deploy + demo recording next)
