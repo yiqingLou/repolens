@@ -3,7 +3,7 @@
 import json
 import time
 
-from repolens import bm25, config, store
+from repolens import bm25, config, graph, store
 from repolens.chunker import SUPPORTED_EXTENSIONS, chunk_file
 from repolens.embedder import get_embedder
 from repolens.repo import clone_or_pull, iter_source_files, parse_repo_url, repo_id
@@ -43,7 +43,7 @@ def index_repo(url, strategy="ast", embed_model=None, include_tests=False, ref=N
     unique_chunks = list({chunk.chunk_id: chunk for chunk in all_chunks}.values())
     print(f"[index] {file_count} files -> {len(unique_chunks)} chunks ({strategy})")
     if not unique_chunks:
-        raise RuntimeError("no supported source files found (only .py for now)")
+        raise RuntimeError("no supported source files found (Python, JavaScript and TypeScript only)")
 
     # 2) embed
     embed_started_at = time.time()
@@ -62,6 +62,13 @@ def index_repo(url, strategy="ast", embed_model=None, include_tests=False, ref=N
     bm25.build_and_save(collection, payloads)
     bm25.forget(collection)
 
+    # 5) call graph (needs real functions, so only for the ast strategy)
+    graph_nodes, graph_edges = 0, 0
+    if strategy == "ast":
+        graph.forget(collection)
+        graph_nodes, graph_edges = graph.build(collection, unique_chunks)
+        print(f"[index] call graph: {graph_nodes} functions, {graph_edges} call edges")
+
     elapsed_seconds = round(time.time() - started_at, 1)
     manifest = load_manifest()
     manifest[collection] = {
@@ -73,6 +80,8 @@ def index_repo(url, strategy="ast", embed_model=None, include_tests=False, ref=N
         "chunks": len(unique_chunks),
         "index_seconds": elapsed_seconds,
         "embed_seconds": round(embed_seconds, 1),
+        "graph_nodes": graph_nodes,
+        "graph_edges": graph_edges,
     }
     _save_manifest(manifest)
     print(f"[index] done in {elapsed_seconds}s -> collection {collection}")

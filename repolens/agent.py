@@ -13,6 +13,7 @@ tools the model can call:
   read_file(path, start_line, end_line)    exact lines, with line numbers
   grep(pattern)                            regex over all indexed files
   find_references(symbol)                  where a function/class is used, with the enclosing function
+  call_graph(symbol, direction)            callers or callees from the call graph built at index time
   list_files(prefix)                       what files exist
 
 uses Ollama's tool calling (qwen2.5-coder supports it), so it's still free and local.
@@ -22,7 +23,7 @@ import json
 import re
 import time
 
-from repolens import bm25, config, store
+from repolens import bm25, config, graph, store
 from repolens.chunker import SUPPORTED_EXTENSIONS
 from repolens.indexer import load_manifest
 from repolens.repo import iter_source_files, parse_repo_url, repo_id
@@ -32,7 +33,7 @@ AGENT_SYSTEM_PROMPT = """You are RepoLens Agent. You answer questions about the 
 How to work:
 1. Start with search_code using the key ideas of the question.
 2. When a result looks relevant, use read_file to see the full function (search results only show the first lines).
-3. For "who calls X" / "where is X used" questions, use find_references. For exact strings (error messages, env var names, constants), use grep.
+3. For "who calls X" / "what does X call" questions, use call_graph first; find_references also catches non-call uses. For exact strings (error messages, env var names, constants), use grep.
 4. Stop as soon as you have enough evidence. Don't call the same tool with the same arguments twice.
 
 Final answer rules:
@@ -107,6 +108,23 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "call_graph",
+            "description": "Look up the call graph: which functions call a function (callers), or which functions "
+                           "it calls (callees). Returns each with file path and line range.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "name like 'resolve_redirects' or 'Session.send'"},
+                    "direction": {"type": "string", "enum": ["callers", "callees"],
+                                  "description": "callers = who calls it, callees = what it calls"},
+                },
+                "required": ["symbol", "direction"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_files",
             "description": "List indexed source files, optionally only those starting with a path prefix.",
             "parameters": {
@@ -148,6 +166,9 @@ class RepoTools:
         self.files = [relative for _, relative in iter_source_files(self.repo_path, set(SUPPORTED_EXTENSIONS))]
         self.file_set = set(self.files)
         self._file_lines_cache = {}
+
+        # call graph (indexes from before week 3 don't have one -> the tool says so)
+        self.graph = graph.load(collection) if graph.exists(collection) else None
 
         # function/method ranges per file, so find_references can say which function a line is in
         self.symbol_ranges = {}
@@ -257,6 +278,35 @@ class RepoTools:
         if not results:
             return f"no references to {name!r} found (outside its definition)", []
         return "\n".join(results), locations
+
+    def call_graph(self, symbol, direction="callers"):
+        if self.graph is None:
+            return "error: no call graph for this repo, use find_references instead", []
+        if direction not in ("callers", "callees"):
+            return "error: direction must be 'callers' or 'callees'", []
+        targets = self.graph.find(str(symbol))
+        if not targets:
+            return f"no function named {symbol!r} in the call graph. try search_code to find the right name", []
+
+        blocks = []
+        locations = []
+        for head_id in targets[:3]:
+            target = self.graph.node_info(head_id)
+            if direction == "callers":
+                related_ids = self.graph.callers(head_id)
+            else:
+                related_ids = self.graph.callees(head_id)
+            lines = [f"{target['symbol']} ({target['file_path']}:{target['start_line']}-{target['end_line']}) "
+                     f"{direction}:"]
+            if not related_ids:
+                lines.append("  (none found - calls through variables or other files can be missed, "
+                             "try find_references)")
+            for related_id in related_ids:
+                info = self.graph.node_info(related_id)
+                lines.append(f"  {info['file_path']}:{info['start_line']}-{info['end_line']}  {info['symbol']}")
+                locations.append((info["file_path"], info["start_line"], info["end_line"]))
+            blocks.append("\n".join(lines))
+        return "\n\n".join(blocks), locations
 
     def list_files(self, prefix=""):
         prefix = str(prefix or "").strip().lstrip("./")

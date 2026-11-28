@@ -20,6 +20,10 @@ def bm25_dir():
     return DATA_DIR / "bm25"
 
 
+def graph_dir():
+    return DATA_DIR / "graph"
+
+
 def manifest_path():
     return DATA_DIR / "manifest.json"
 
@@ -58,12 +62,17 @@ TOP_K = 8                  # how many chunks the LLM sees
 CANDIDATES = 30            # how many each retriever (vector / bm25) brings to the fusion step
 RRF_K = 60                 # standard constant from the RRF paper, bigger = flatter ranking
 RERANK_MAX_CHARS = 2000    # cross-encoders only read ~512 tokens anyway
-DEFAULT_MODE = "hybrid-rerank"
-MODES = ["vector", "bm25", "hybrid", "hybrid-rerank"]
+DEFAULT_MODE = "graph"
+MODES = ["vector", "bm25", "hybrid", "hybrid-rerank", "graph"]
+
+# call graph mode
+GRAPH_SEEDS = 10              # expand the neighbors of the top 10 fused hits
+GRAPH_NEIGHBORS_PER_SEED = 2  # callers + callees each, per seed
+GRAPH_ROUTED_MAX = 5          # for "who calls X" questions, how many graph answers go straight to the top
 
 # skip junk folders / files we never want to index
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "__pycache__", "dist", "build", ".tox", ".mypy_cache"}
 MAX_FILE_BYTES = 300_000   # skip giant generated files
 
 # tests crowd out real source code in results, so skip them unless --include-tests
-TEST_DIRS = {"tests", "test", "testing"}
+TEST_DIRS = {"tests", "test", "testing", "__tests__", "__mocks__"}

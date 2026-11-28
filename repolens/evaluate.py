@@ -37,8 +37,9 @@ CONFIGS = {
     "B2": ("ast", "bm25", "AST chunks + BM25 only"),
     "C0": ("ast", "hybrid", "AST chunks + hybrid (vector + BM25, RRF)"),
     "C": ("ast", "hybrid-rerank", "AST chunks + hybrid + rerank"),
+    "D": ("ast", "graph", "C + call graph"),
 }
-DEFAULT_CONFIGS = ["A", "B", "B2", "C0", "C"]
+DEFAULT_CONFIGS = ["A", "B", "B2", "C0", "C", "D"]
 
 CITATION_PATTERN = re.compile(r"\[([^\[\]\s:]+?):(\d+)(?:-(\d+))?\]")
 

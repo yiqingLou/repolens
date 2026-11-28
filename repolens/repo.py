@@ -59,8 +59,20 @@ def clone_or_pull(url, ref=None):
 def is_test_file(relative_parts):
     in_test_dir = any(part in config.TEST_DIRS for part in relative_parts[:-1])
     file_name = relative_parts[-1]
-    looks_like_test = file_name.startswith("test_") or file_name.endswith("_test.py") or file_name == "conftest.py"
+    # python: test_x.py, x_test.py, conftest.py   js/ts: x.test.ts, x.spec.js
+    looks_like_test = (
+        file_name.startswith("test_")
+        or file_name.endswith("_test.py")
+        or file_name == "conftest.py"
+        or ".test." in file_name
+        or ".spec." in file_name
+    )
     return in_test_dir or looks_like_test
+
+
+def is_generated_file(file_name):
+    """minified bundles and .d.ts type stubs are noise for code search"""
+    return file_name.endswith((".min.js", ".bundle.js", ".d.ts", ".d.mts", ".d.cts"))
 
 
 def iter_source_files(repo_path, extensions, include_tests=False):
@@ -78,7 +90,10 @@ def iter_source_files(repo_path, extensions, include_tests=False):
         if not include_tests and is_test_file(relative_parts):
             continue
 
-        if file_path.suffix not in extensions:
+        if file_path.suffix.lower() not in extensions:
+            continue
+
+        if is_generated_file(file_path.name):
             continue
 
         if file_path.stat().st_size > config.MAX_FILE_BYTES:

@@ -139,7 +139,7 @@ def main(argv=None):
 
     p_eval = sub.add_parser("eval", help="score retrieval on the eval question set")
     p_eval.add_argument("--questions", default="eval/questions.jsonl")
-    p_eval.add_argument("--configs", default=None, help="comma list, default A,B,B2,C0,C")
+    p_eval.add_argument("--configs", default=None, help="comma list, default A,B,B2,C0,C,D")
     p_eval.add_argument("--repos", default=None, help="comma list of owner/name to keep")
     p_eval.add_argument("--limit", type=int, default=None, help="only the first N questions (quick check)")
     p_eval.add_argument("--k", type=int, default=config.TOP_K)

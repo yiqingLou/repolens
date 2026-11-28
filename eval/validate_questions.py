@@ -2,8 +2,8 @@
 
   python eval/validate_questions.py eval/questions.jsonl --repos-dir ~/.repolens/eval/repos
 
-checks every answer: file exists, range is inside the file, first line is a def/class/decorator,
-the symbol's last name part shows up in that first line (or right below the decorators),
+checks every answer: file exists, range is inside the file, (python) first line is a def/class/decorator
+and the symbol is defined there, (js/ts) the symbol's name shows up in the first lines,
 and paraphrased questions really don't contain the answer's name.
 """
 
@@ -48,18 +48,25 @@ def main():
                 problems.append(f"{label}: range outside file ({len(lines)} lines)")
                 continue
 
-            # walk past decorators to the def/class line
-            header_index = answer["start"] - 1
-            first_line = lines[header_index].strip()
-            if not first_line.startswith(("def ", "async def ", "class ", "@")):
-                problems.append(f"{label}: first line isn't def/class/@ -> {first_line[:60]!r}")
-            while header_index < answer["end"] - 1 and lines[header_index].strip().startswith("@"):
-                header_index += 1
-            # decorators can span several lines, so look a few lines down for the name
-            header_window = " ".join(lines[header_index:header_index + 4])
             symbol_last = answer["symbol"].split(".")[-1]
-            if not re.search(rf"\b(def|class)\s+{re.escape(symbol_last)}\b", header_window):
-                problems.append(f"{label}: '{symbol_last}' not defined at the start of the range")
+            header_index = answer["start"] - 1
+
+            if answer["file"].endswith(".py"):
+                # walk past decorators to the def/class line
+                first_line = lines[header_index].strip()
+                if not first_line.startswith(("def ", "async def ", "class ", "@")):
+                    problems.append(f"{label}: first line isn't def/class/@ -> {first_line[:60]!r}")
+                while header_index < answer["end"] - 1 and lines[header_index].strip().startswith("@"):
+                    header_index += 1
+                # decorators can span several lines, so look a few lines down for the name
+                header_window = " ".join(lines[header_index:header_index + 4])
+                if not re.search(rf"\b(def|class)\s+{re.escape(symbol_last)}\b", header_window):
+                    problems.append(f"{label}: '{symbol_last}' not defined at the start of the range")
+            else:
+                # js/ts: the name just has to show up in the first 3 lines (function x / x = function / x(...) {)
+                header_window = " ".join(lines[header_index:header_index + 3])
+                if not re.search(rf"(?<![\w$]){re.escape(symbol_last)}(?![\w$])", header_window):
+                    problems.append(f"{label}: '{symbol_last}' not in the first lines of the range")
 
         if not question.get("mentions_symbol", False):
             lowered_question = question["question"].lower()

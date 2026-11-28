@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from repolens import bm25, config, store
+from repolens import bm25, config, graph, store
 from repolens.agent import RepoTools, extract_tool_calls, run_agent
 from repolens.chunker import chunk_file
 
@@ -44,12 +44,14 @@ def demo_repo(tmp_path):
     chunks = chunk_file(CORE, "pkg/core.py")
     bm25.build_and_save(collection, [store.chunk_payload(c) for c in chunks])
     bm25.forget(collection)
+    graph.build(collection, chunks)
     manifest = {collection: {"repo": "acme/demo", "strategy": "ast", "embed_model": "hashing",
                              "commit": "abc123", "files": 1, "chunks": len(chunks), "index_seconds": 0}}
     config.manifest_path().write_text(json.dumps(manifest))
 
     yield "acme/demo"
     bm25.forget(collection)
+    graph.forget(collection)
     config.use_data_dir(original_dir)
 
 
@@ -70,6 +72,20 @@ def test_tools_read_grep_references_list(demo_repo):
 
     text, _ = tools.run("list_files", {"prefix": "pkg"})
     assert text == "pkg/core.py"
+
+
+def test_call_graph_tool(demo_repo):
+    tools = RepoTools(demo_repo)
+
+    text, locations = tools.run("call_graph", {"symbol": "load_config", "direction": "callers"})
+    assert "App.start" in text
+    assert ("pkg/core.py", 19, 21) in locations
+
+    text, _ = tools.run("call_graph", {"symbol": "load_config", "direction": "callees"})
+    assert "parse_settings" in text
+
+    assert tools.run("call_graph", {"symbol": "nope", "direction": "callers"})[0].startswith("no function named")
+    assert tools.run("call_graph", {"symbol": "load_config", "direction": "up"})[0].startswith("error")
 
 
 def test_tools_never_raise_and_block_bad_paths(demo_repo):

@@ -2,21 +2,40 @@
 
 Ask questions about any GitHub repo in plain English. Answers cite exact files and line numbers.
 
-> Status: **Week 2 — hybrid retrieval, eval set, agent mode.** CLI only, Python repos only. Call graph, JS/TS, and the web UI come next.
+> Status: **Week 3 — call graph, JavaScript / TypeScript support.** CLI only. Web UI comes next.
+
+Languages: **Python, JavaScript, TypeScript** (`.py .js .jsx .mjs .cjs .ts .tsx`).
 
 ## How it works
 
 ```
-index:  repo URL -> git clone -> tree-sitter chunks (one per function / method / class)
+index:  repo URL -> git clone -> tree-sitter chunks (one per function / method / class / type)
                  -> embeddings -> local Qdrant
                  -> BM25 keyword index over the same chunks
+                 -> call graph (who calls what) -> SQLite
 
 ask:    question -> vector top 30 + BM25 top 30 -> Reciprocal Rank Fusion
+                 -> + callers/callees of the top 10 (call graph)
                  -> cross-encoder rerank -> top 8 -> Ollama answers with [file:line] citations
+        "who calls X?" / "what does X call?" -> answered straight from the call graph
 
-agent:  question -> LLM calls tools in a loop (search_code, read_file, grep, find_references, list_files)
+agent:  question -> LLM calls tools in a loop (search_code, read_file, grep, find_references, call_graph, list_files)
                  -> answers once it has evidence, with [file:line] citations
 ```
+
+### Call graph
+
+While tree-sitter walks each function, the chunker records every call inside it (`self.send(...)` -> `self.send`, `parse(x)` -> `parse`, `obj.copy()` -> `.copy`). At index time each call is resolved to a function:
+
+| Call | Resolved to |
+| --- | --- |
+| `self.x()` / `this.x()` | `x` on the same class (or same object, for express-style `res.x = function`) |
+| `x()` | `x` in the same file, else anywhere if at most 3 functions are named `x` |
+| `obj.x()` | only when exactly one `x` exists (in the file, else in the repo); otherwise skipped |
+
+Ambiguous calls (`get`, `__init__`, `obj.copy()` with 5 `copy` methods) are skipped on purpose: a missing edge is better than a wrong one. Edges live in SQLite (`symbols` + `calls` tables, one file per repo).
+
+Retrieval uses it two ways: neighbors of the top hits join the rerank candidates, and questions worded like "which functions call X" / "what does X call" put X's callers / callees at the top.
 
 ### Retrieval modes (`--mode`)
 
@@ -25,13 +44,14 @@ agent:  question -> LLM calls tools in a loop (search_code, read_file, grep, fin
 | `vector` | embeddings only (week 1) |
 | `bm25` | keyword only; code-aware tokenizer splits `resolve_redirects` / `resolveRedirects` into words and stems them |
 | `hybrid` | vector + BM25, merged with Reciprocal Rank Fusion |
-| `hybrid-rerank` (default) | hybrid, then a cross-encoder re-scores the fused top 30 |
+| `hybrid-rerank` | hybrid, then a cross-encoder re-scores the fused top 30 |
+| `graph` (default) | hybrid-rerank + call graph expansion + relationship-question routing; falls back to `hybrid-rerank` if the index has no graph |
 
 ### Chunking (`--strategy`)
 
 | Strategy | What it does |
 | --- | --- |
-| `ast` (default) | tree-sitter splits code by function / method / class header; decorators and docstrings kept; long functions split into windows that repeat the signature |
+| `ast` (default) | tree-sitter splits code by function / method / class header (+ interfaces, types, enums in TS); decorators, docstrings and JSDoc kept; express-style `res.send = function` and `const f = () =>` count as functions; long functions split into windows that repeat the signature |
 | `fixed` | baseline: every 1500 chars with 200 overlap, no idea about code structure |
 
 ### Agent mode
@@ -45,6 +65,7 @@ agent:  question -> LLM calls tools in a loop (search_code, read_file, grep, fin
 | `read_file(path, start_line, end_line)` | exact lines with line numbers (indexed files only) |
 | `grep(pattern)` | regex over all indexed files |
 | `find_references(symbol)` | where a function/class is used, with the function each use sits in |
+| `call_graph(symbol, direction)` | callers or callees straight from the call graph |
 | `list_files(prefix)` | what files exist |
 
 Guard rails: max 6 tool rounds then a forced answer, repeated calls are blocked, tool output is capped so a 7B model's context doesn't overflow, and tool errors go back to the model as text instead of crashing.
@@ -79,7 +100,7 @@ python -m repolens agent psf/requests "who calls resolve_proxies and why?"
 python -m repolens list
 ```
 
-Indexes built in week 1 have no BM25 index: re-run `index` once.
+Indexes built before week 3 have no call graph (and week 1 ones no BM25): re-run `index` once. Without a graph, `graph` mode quietly behaves like `hybrid-rerank`.
 
 Options:
 
@@ -92,16 +113,17 @@ Environment variables (see `repolens/config.py`): `REPOLENS_DATA_DIR`, `REPOLENS
 
 ## Evaluation
 
-`eval/questions.jsonl` holds **100 hand-checked questions over 5 Python repos** (requests, flask, click, httpx, fastapi), 20 each, every one pinned to a commit with ground-truth file + line ranges.
+`eval/questions.jsonl` holds **140 hand-checked questions over 7 repos**, 20 each, every one pinned to a commit with ground-truth file + line ranges: 5 Python (requests, flask, click, httpx, fastapi), 1 JavaScript (express), 1 TypeScript (hono).
 
-- Types: 40 location ("where is X done"), 35 understanding ("how does X work"), 25 relationship ("who calls X")
-- 66 are paraphrased: they describe the code in plain words without naming the function, which is the hard case for keyword search
+- Types: 56 location ("where is X done"), 49 understanding ("how does X work"), 35 relationship ("who calls X" / "what does X call")
+- 92 are paraphrased: they describe the code in plain words without naming the function, which is the hard case for keyword search
 - `python eval/validate_questions.py eval/questions.jsonl --repos-dir ~/.repolens/eval/repos` re-checks every range against the source
 
 ```bash
 python -m repolens eval                                      # retrieval, all configs (~10-20 min first run)
-python -m repolens eval --configs C --limit 10               # quick check
-python -m repolens eval --configs C --with-answers --with-agent   # ask vs agent answer quality (slow, needs Ollama)
+python -m repolens eval --configs C,D                        # does the call graph help? (watch the relationship slice)
+python -m repolens eval --configs D --limit 10               # quick check
+python -m repolens eval --configs D --with-answers --with-agent   # ask vs agent answer quality (slow, needs Ollama)
 ```
 
 A hit = a retrieved chunk in the same file whose lines overlap a ground-truth range. The eval indexes every repo at its pinned commit in a separate folder (`~/.repolens/eval`), so your normal index is untouched. Results are saved to `eval/results/` as markdown + JSON (every question's top hits, for debugging misses).
@@ -117,10 +139,11 @@ Fill in from `eval/results/` after running on your machine:
 | B2. AST chunks + BM25 only | | | | |
 | C0. AST chunks + hybrid (RRF) | | | | |
 | C. AST chunks + hybrid + rerank | | | | |
+| D. C + call graph | | | | |
 
 | Method | Answer hit | Cite prec. | Avg tool calls |
 | --- | --- | --- | --- |
-| ask on config C | | | 1 retrieval |
+| ask on config D | | | 1 retrieval |
 | agent | | | |
 
 ## Tests
@@ -135,19 +158,20 @@ pytest -q
 repolens/
   config.py      settings
   repo.py        clone / fetch a commit + walk files
-  chunker.py     ast + fixed chunkers
+  chunker.py     ast (python / js / ts) + fixed chunkers, records calls per function
   embedder.py    sentence-transformers + offline hashing fallback
   store.py       local Qdrant wrapper
   bm25.py        code-aware tokenizer + BM25 index
+  graph.py       call graph: build from chunks, store + query in SQLite
   reranker.py    cross-encoder reranker
-  indexer.py     index side: chunk -> embed -> vectors + BM25
-  retriever.py   query side: vector / bm25 / hybrid (RRF) / hybrid-rerank
+  indexer.py     index side: chunk -> embed -> vectors + BM25 + call graph
+  retriever.py   query side: vector / bm25 / hybrid (RRF) / hybrid-rerank / graph
   llm.py         Ollama chat (with tool calling)
   agent.py       tool-calling agent loop + its tools
   evaluate.py    eval runner + report
   cli.py         commands
 eval/
-  questions.jsonl          100 questions, 5 repos
+  questions.jsonl          140 questions, 7 repos (python, js, ts)
   validate_questions.py    ground-truth checker
 tests/
 ```
@@ -156,7 +180,7 @@ tests/
 
 - [x] Week 1: skeleton — clone, AST chunking, vector search, Ollama answers
 - [x] Week 2: BM25 + RRF + reranker, 100-question eval set, configs A/B/C, agent mode
-- [ ] Week 3: call graph + 1-hop expansion, JS/TS support, config D
+- [x] Week 3: call graph + 1-hop expansion, JS/TS support, config D
 - [ ] Week 4: FastAPI + Next.js UI
 - [ ] Week 5: incremental indexing, rate limits, CI evals, deploy
 - [ ] Week 6: launch
