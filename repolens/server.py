@@ -212,6 +212,19 @@ def _require_indexed(repo_text):
     return owner, name, info
 
 
+def _retrieve_or_409(repo_name, question, **options):
+    """retrieve(), but an index problem becomes a readable 409 instead of a 500.
+        the usual cause: the repo was indexed by an older version that had no keyword index yet"""
+    try:
+        return retrieve(repo_name, question, **options)
+    except RuntimeError as error:
+        message = str(error)
+        if "re-run `index`" in message:
+            message = (f"{repo_name} was indexed by an older version of RepoLens. "
+                       "Update its index (\"Check GitHub for new commits\"), then ask again.")
+        raise HTTPException(status_code=409, detail=message)
+
+
 def _public_hit(hit):
     """what the browser gets for one search hit (no need to ship the embedding text)"""
     return {
@@ -309,7 +322,7 @@ def add_repo(body: AddRepoRequest):
 def search(body: SearchRequest):
     owner, name, info = _require_indexed(body.repo)
     timings = {}
-    hits = retrieve(f"{owner}/{name}", body.question, mode=body.mode, top_k=body.top_k, timings=timings)
+    hits = _retrieve_or_409(f"{owner}/{name}", body.question, mode=body.mode, top_k=body.top_k, timings=timings)
     return {
         "repo": info["repo"],
         "commit": info["commit"],
@@ -323,7 +336,7 @@ def ask(body: AskRequest):
     owner, name, info = _require_indexed(body.repo)
     # retrieval happens BEFORE we start streaming, so a bad request is still a normal HTTP error
     timings = {}
-    hits = retrieve(f"{owner}/{name}", body.question, mode=body.mode, timings=timings)
+    hits = _retrieve_or_409(f"{owner}/{name}", body.question, mode=body.mode, timings=timings)
 
     def event_stream():
         started_at = time.perf_counter()

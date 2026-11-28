@@ -189,3 +189,16 @@ def test_agent_streams_steps_then_answer(client, monkeypatch):
     assert "App.start" in events[1][1]["result_preview"]
     assert events[2][1]["text"] == "App.start calls it [pkg/core.py:19-20]."
     assert events[3][1]["tool_calls"] == 1
+
+
+def test_old_format_index_gives_a_helpful_error(client):
+    client.post("/api/repos", json={"repo": "acme/demo"})
+    wait_until_indexed(client)
+
+    # pretend the index came from week 1: no keyword index on disk
+    (config.bm25_dir() / "acme__demo__ast.pkl").unlink()
+    bm25.forget("acme__demo__ast")
+
+    response = client.post("/api/ask", json={"repo": "acme/demo", "question": "where is config loaded?"})
+    assert response.status_code == 409
+    assert "older version" in response.json()["detail"]

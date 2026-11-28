@@ -57,3 +57,42 @@ jobs:
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: 1
+
+  docker:
+    name: Docker image builds and runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # the exact image the public demo runs (see DEPLOY.md)
+      - name: Build the image
+        run: docker build -t repolens .
+
+      - name: Start the container
+        run: |
+          docker run -d --name repolens -p 10000:10000 --memory 512m repolens
+          for attempt in $(seq 1 30); do
+            if curl -sf http://localhost:10000/api/health > /dev/null; then echo "up after $attempt s"; break; fi
+            sleep 1
+          done
+
+      # no LLM key in CI, so this checks everything except the written answer
+      - name: Smoke test
+        run: |
+          set -e
+          curl -sf http://localhost:10000/api/health | tee health.json
+          grep -q '"search":"lite"' health.json
+          curl -sf http://localhost:10000/api/repos | python3 -c "import sys, json; repos = json.load(sys.stdin)['repos']; print(len(repos), 'repos'); assert len(repos) == 7 and all(r['status'] == 'ready' for r in repos)"
+          curl -sf -X POST http://localhost:10000/api/search -H 'Content-Type: application/json' \
+            -d '{"repo": "psf/requests", "question": "Which functions call resolve_proxies?"}' \
+            | python3 -c "import sys, json; hits = json.load(sys.stdin)['hits']; print([h['symbol'] for h in hits[:3]]); assert hits[0]['symbol'] == 'SessionRedirectMixin.rebuild_proxies'"
+          curl -sf http://localhost:10000/ | grep -q "RepoLens"
+          curl -s -o /dev/null -w "add repo is off: %{http_code}\n" -X POST http://localhost:10000/api/repos \
+            -H 'Content-Type: application/json' -d '{"repo": "psf/requests"}' | grep -q 403
+
+      - name: Memory use and logs
+        if: always()
+        run: |
+          docker stats --no-stream --format "memory: {{.MemUsage}}" repolens || true
+          docker logs repolens 2>&1 | tail -20 || true
