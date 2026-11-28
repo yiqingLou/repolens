@@ -5,7 +5,11 @@ export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:800
 
 export class ApiError extends Error {}
 
-const SERVER_DOWN_MESSAGE = `Can't reach the RepoLens server at ${API_URL}. Start it with: python -m repolens serve`;
+// API_URL is "" when the website is served by the API server itself (the deployed setup)
+const SERVER_DOWN_MESSAGE =
+  API_URL === ""
+    ? "Can't reach the RepoLens server right now. If it was asleep, it needs about a minute to wake up."
+    : `Can't reach the RepoLens server at ${API_URL}. Start it with: python -m repolens serve`;
 
 // FastAPI puts the reason in "detail": a string for our own errors, a list for validation errors
 async function readErrorMessage(response: Response): Promise<string> {

@@ -37,7 +37,9 @@ export interface AgentStep {
 export interface Health {
   status: string;
   version: string;
-  llm: { reachable: boolean; model: string; model_installed: boolean };
+  llm: { provider: string; local: boolean; reachable: boolean; model: string; model_installed: boolean };
+  // what this server allows. a public demo can turn things off to protect its free quota
+  features: { add_repos: boolean; agent: boolean; search: "full" | "lite" };
 }
 
 export type Mode = "ask" | "agent";

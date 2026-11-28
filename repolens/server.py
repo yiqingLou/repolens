@@ -21,16 +21,18 @@ import json
 import queue
 import threading
 import time
+from pathlib import Path
 from typing import Literal
 
 import requests
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from repolens import __version__, config, store
+from repolens import __version__, config, llm, store
 from repolens.indexer import index_repo, load_manifest
+from repolens.ratelimit import SlidingWindowLimiter
 from repolens.repo import parse_repo_url, repo_id
 from repolens.retriever import retrieve
 
@@ -65,6 +67,66 @@ class AskRequest(BaseModel):
 class AgentRequest(BaseModel):
     repo: str = Field(min_length=3, max_length=200)
     question: str = Field(min_length=1, max_length=config.MAX_QUESTION_CHARS)
+
+
+# ---------------------------------------------------------------- rate limits
+
+limiter = SlidingWindowLimiter()
+MINUTE = 60
+DAY = 24 * 60 * 60
+
+
+def client_ip(request: Request):
+    if config.TRUST_PROXY:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()  # first entry = the original visitor
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce(key, limit, window_seconds, message, cost=1):
+    allowed, retry_after = limiter.check(key, limit, window_seconds, cost=cost)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=message, headers={"Retry-After": str(retry_after)})
+
+
+def limit_llm(request: Request, cost=1):
+    """for ask + agent: per-visitor limits first, then the shared daily budget"""
+    if not config.RATE_LIMIT_ENABLED:
+        return
+    ip = client_ip(request)
+    _enforce(f"ask-minute:{ip}", config.ASK_PER_MINUTE, MINUTE,
+             "You're asking faster than this demo allows. Wait a minute and try again.")
+    _enforce(f"ask-day:{ip}", config.ASK_PER_DAY, DAY,
+             "You've reached today's question limit for this demo. Run RepoLens locally for unlimited use.")
+    _enforce("llm-day:everyone", config.LLM_CALLS_PER_DAY, DAY,
+             "This demo has used up its free model quota for today. Search still works, or run RepoLens locally.",
+             cost=cost)
+
+
+def limit_ask(request: Request):
+    limit_llm(request, cost=1)
+
+
+def limit_agent(request: Request):
+    if not config.ALLOW_AGENT:
+        raise HTTPException(status_code=403, detail="Agent mode is turned off on this server.")
+    limit_llm(request, cost=config.AGENT_COST)
+
+
+def limit_search(request: Request):
+    if config.RATE_LIMIT_ENABLED:
+        _enforce(f"search-minute:{client_ip(request)}", config.SEARCH_PER_MINUTE, MINUTE,
+                 "Too many searches at once. Wait a minute and try again.")
+
+
+def limit_add_repo(request: Request):
+    if not config.ALLOW_ADD_REPOS:
+        raise HTTPException(status_code=403, detail="Adding repos is turned off on this demo. "
+                                                    "Run RepoLens locally to index your own.")
+    if config.RATE_LIMIT_ENABLED:
+        _enforce(f"add-day:{client_ip(request)}", config.ADD_REPO_PER_DAY, DAY,
+                 "You've added the maximum number of repos for today on this demo.")
 
 
 # ---------------------------------------------------------------- indexing jobs (in memory)
@@ -171,23 +233,20 @@ def _sse(event, data):
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}  # tell proxies not to buffer the stream
 
 
-def _ollama_status():
-    try:
-        response = requests.get(f"{config.OLLAMA_URL}/api/tags", timeout=1.5)
-        response.raise_for_status()
-        installed = [model.get("name", "") for model in response.json().get("models", [])]
-    except (requests.RequestException, ValueError):
-        return {"reachable": False, "model": config.OLLAMA_MODEL, "model_installed": False}
-    wanted = config.OLLAMA_MODEL
-    has_model = any(name == wanted or name.split(":")[0] == wanted for name in installed)
-    return {"reachable": True, "model": wanted, "model_installed": has_model}
-
-
 # ---------------------------------------------------------------- routes
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "version": __version__, "llm": _ollama_status()}
+    return {
+        "status": "ok",
+        "version": __version__,
+        "llm": llm.status(),
+        "features": {
+            "add_repos": config.ALLOW_ADD_REPOS,
+            "agent": config.ALLOW_AGENT,
+            "search": "lite" if config.EMBED_MODEL == "none" else "full",
+        },
+    }
 
 
 @app.get("/api/repos")
@@ -228,7 +287,7 @@ def list_repos():
     return {"repos": sorted(repos.values(), key=lambda entry: entry["repo"].lower())}
 
 
-@app.post("/api/repos", status_code=202)
+@app.post("/api/repos", status_code=202, dependencies=[Depends(limit_add_repo)])
 def add_repo(body: AddRepoRequest):
     owner, name = _parse_repo(body.repo)
     repo_key = repo_id(owner, name)
@@ -246,7 +305,7 @@ def add_repo(body: AddRepoRequest):
     return {"repo": repo_name, "status": "queued"}
 
 
-@app.post("/api/search")
+@app.post("/api/search", dependencies=[Depends(limit_search)])
 def search(body: SearchRequest):
     owner, name, info = _require_indexed(body.repo)
     timings = {}
@@ -259,10 +318,8 @@ def search(body: SearchRequest):
     }
 
 
-@app.post("/api/ask")
+@app.post("/api/ask", dependencies=[Depends(limit_ask)])
 def ask(body: AskRequest):
-    from repolens import llm
-
     owner, name, info = _require_indexed(body.repo)
     # retrieval happens BEFORE we start streaming, so a bad request is still a normal HTTP error
     timings = {}
@@ -287,7 +344,7 @@ def ask(body: AskRequest):
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
-@app.post("/api/agent")
+@app.post("/api/agent", dependencies=[Depends(limit_agent)])
 def agent(body: AgentRequest):
     from repolens.agent import RepoTools, run_agent
 
@@ -332,6 +389,17 @@ def agent(body: AgentRequest):
             yield _sse(event_name, data)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+def mount_web_ui(directory):
+    """serve the built website from the same server (must be added AFTER the /api routes,
+        because a mount at "/" catches everything that didn't match before it)"""
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=directory, html=True), name="web")
+
+
+if config.WEB_DIR and Path(config.WEB_DIR).is_dir():
+    mount_web_ui(config.WEB_DIR)
 
 
 def serve(host=None, port=None):

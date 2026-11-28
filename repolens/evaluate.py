@@ -38,8 +38,9 @@ CONFIGS = {
     "C0": ("ast", "hybrid", "AST chunks + hybrid (vector + BM25, RRF)"),
     "C": ("ast", "hybrid-rerank", "AST chunks + hybrid + rerank"),
     "D": ("ast", "graph", "C + call graph"),
+    "L": ("ast", "keyword-graph", "Lite: BM25 + call graph, no ML models"),
 }
-DEFAULT_CONFIGS = ["A", "B", "B2", "C0", "C", "D"]
+DEFAULT_CONFIGS = ["A", "B", "B2", "C0", "C", "D", "L"]
 
 CITATION_PATTERN = re.compile(r"\[([^\[\]\s:]+?):(\d+)(?:-(\d+))?\]")
 
@@ -240,7 +241,7 @@ def build_report(results, k, run_info, agent_summary=None):
 
 def run_eval(questions_path="eval/questions.jsonl", config_names=None, k=config.TOP_K, embed_model=None,
              rerank_model=None, with_answers=False, with_agent=False, limit=None, repo_filter=None,
-             out_dir=None):
+             out_dir=None, min_recall=None):
     config_names = config_names or DEFAULT_CONFIGS
     for config_name in config_names:
         if config_name not in CONFIGS:
@@ -352,14 +353,12 @@ def run_eval(questions_path="eval/questions.jsonl", config_names=None, k=config.
         config.use_data_dir(original_data_dir)
 
     # 4) report
-    from repolens.embedder import get_embedder
-    from repolens.reranker import get_reranker
     run_info = {
         "started": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "questions": len(questions),
         "repos": len({q["repo"] for q in questions}),
-        "embed_model": get_embedder(embed_model).name,
-        "rerank_model": get_reranker(rerank_model).name,
+        "embed_model": embed_model or config.EMBED_MODEL,
+        "rerank_model": rerank_model or config.RERANK_MODEL,
     }
     agent_summary = summarize_agent(agent_records)
     report = build_report(results, k, run_info, agent_summary)
@@ -375,4 +374,12 @@ def run_eval(questions_path="eval/questions.jsonl", config_names=None, k=config.
     print()
     print(report)
     print(f"[eval] saved to {out_folder / f'results-{stamp}.md'} (+ .json with every question's top hits)")
+    # regression gate for CI: fail loudly if the LAST config's Recall@k dropped below the bar
+    if min_recall is not None:
+        gated_config = config_names[-1]
+        achieved = results[gated_config]["overall"]["recall_at_k"]
+        if achieved < min_recall:
+            raise RuntimeError(f"config {gated_config} Recall@{k} is {achieved:.1%}, below the required "
+                               f"{min_recall:.0%}. a retrieval change made things worse.")
+        print(f"[eval] gate passed: config {gated_config} Recall@{k} {achieved:.1%} >= {min_recall:.0%}")
     return results

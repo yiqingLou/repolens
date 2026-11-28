@@ -85,6 +85,8 @@ class HashingEmbedder:
 def get_embedder(model_name=None):
     """cached, so asking 100 eval questions doesn't reload the model 100 times"""
     chosen_model = model_name or config.EMBED_MODEL
+    if chosen_model == "none":
+        raise RuntimeError("this index was built in lite mode (no vectors), so vector search isn't available")
     if chosen_model == "hashing":
         return HashingEmbedder()
     return SentenceTransformerEmbedder(chosen_model)

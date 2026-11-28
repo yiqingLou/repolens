@@ -145,7 +145,7 @@ export function App() {
     const repo = selected.repo;
     turnCounterRef.current += 1;
     const turnId = `turn-${turnCounterRef.current}`;
-    const askedMode = mode;
+    const askedMode = effectiveMode;
 
     const newTurn: Turn = {
       id: turnId,
@@ -217,13 +217,22 @@ export function App() {
     abortRef.current?.abort();
   }
 
+  // local Ollama and a cloud model fail in different ways, so the advice is different
   let llmNotice: string | null = null;
-  if (health && !health.llm.reachable) {
+  if (health && health.llm.local && !health.llm.reachable) {
     llmNotice =
       "Ollama isn't running, so written answers are off. You'll still get the matching code. Start Ollama, then ask again.";
-  } else if (health && !health.llm.model_installed) {
+  } else if (health && health.llm.local && !health.llm.model_installed) {
     llmNotice = `Ollama is running but doesn't have the model yet. Run: ollama pull ${health.llm.model}`;
+  } else if (health && !health.llm.local && !health.llm.reachable) {
+    llmNotice =
+      "This server has no language model set up, so written answers are off. You'll still get the matching code.";
   }
+
+  const canAddRepos = health?.features.add_repos ?? true;
+  const canUseAgent = health?.features.agent ?? true;
+  const liteSearch = health?.features.search === "lite";
+  const effectiveMode: Mode = canUseAgent ? mode : "ask";
 
   const indexingNow = repos.filter(isBusy);
 
@@ -244,7 +253,13 @@ export function App() {
           </button>
         </div>
         <div id="repo-rail" className={`${railVisible ? "mt-3 block" : "hidden"} md:mt-0 md:block md:h-full`}>
-          <RepoRail repos={repos} selected={selected?.repo ?? null} onSelect={selectRepo} onAdd={handleAddRepo} />
+          <RepoRail
+            repos={repos}
+            selected={selected?.repo ?? null}
+            onSelect={selectRepo}
+            onAdd={handleAddRepo}
+            canAdd={canAddRepos}
+          />
         </div>
       </aside>
 
@@ -277,7 +292,18 @@ export function App() {
                   {selected.languages.length > 0 ? (
                     <RepoFact term="Languages" value={selected.languages.join(", ")} />
                   ) : null}
+                  {liteSearch ? <RepoFact term="Search" value="keywords + call graph" /> : null}
                 </dl>
+                {canAddRepos ? (
+                  <button
+                    type="button"
+                    onClick={() => handleAddRepo(selected.repo)}
+                    disabled={isBusy(selected)}
+                    className="mt-1.5 text-[13px] text-link underline-offset-2 enabled:hover:underline disabled:text-muted"
+                  >
+                    {isBusy(selected) ? selected.stage || "Updating" : "Check GitHub for new commits"}
+                  </button>
+                ) : null}
               </div>
             </header>
 
@@ -313,8 +339,9 @@ export function App() {
 
             <Composer
               repo={selected.repo}
-              mode={mode}
+              mode={effectiveMode}
               onModeChange={setMode}
+              agentAvailable={canUseAgent}
               question={question}
               onQuestionChange={setQuestion}
               onSubmit={() => ask(question)}
@@ -351,6 +378,10 @@ export function App() {
                     </div>
                   ))}
                 </div>
+              ) : loaded && !canAddRepos ? (
+                <p className="mt-10 text-[14.5px] text-muted">
+                  No repos are indexed on this server yet, and adding them here is turned off.
+                </p>
               ) : loaded ? (
                 <div className="mt-10">
                   <p className="text-[13px] font-medium">Start with a repo</p>

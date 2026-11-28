@@ -414,9 +414,14 @@ def run_agent(url, question, max_steps=None, model=None, strategy="ast", mode=No
             answer = reply.get("content", "").strip()
             break
 
-        messages.append({"role": "assistant", "content": reply.get("content", ""),
-                         "tool_calls": reply.get("tool_calls") or []})
-        for tool_name, arguments in tool_calls:
+        # did the model use real tool calling, or did it write the call as JSON text (small models do that)?
+        native_calls = reply.get("tool_calls") or []
+        if native_calls:
+            messages.append({"role": "assistant", "content": reply.get("content", ""), "tool_calls": native_calls})
+        else:
+            messages.append({"role": "assistant", "content": reply.get("content", "")})
+
+        for call_index, (tool_name, arguments) in enumerate(tool_calls):
             call_key = (tool_name, json.dumps(arguments, sort_keys=True))
             if call_key in seen_calls:
                 result_text, locations = "you already made this exact call, use the earlier result", []
@@ -430,7 +435,14 @@ def run_agent(url, question, max_steps=None, model=None, strategy="ast", mode=No
             steps.append(step_record)
             if on_step:
                 on_step(step_record)
-            messages.append({"role": "tool", "tool_name": tool_name, "content": result_text})
+
+            if native_calls:
+                call_id = native_calls[call_index].get("id", f"call_{call_index + 1}")
+                messages.append({"role": "tool", "tool_call_id": call_id, "tool_name": tool_name,
+                                 "content": result_text})
+            else:
+                # no real tool call to answer, so hand the result back as a normal message
+                messages.append({"role": "user", "content": f"Result of {tool_name}:\n{result_text}"})
 
     if answer is None:
         # out of steps -> one last call without tools so it has to answer

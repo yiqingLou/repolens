@@ -29,7 +29,7 @@ def _print_hits(hits):
 def cmd_index(args):
     from repolens.indexer import index_repo
     info = index_repo(args.repo, strategy=args.strategy, embed_model=args.embed_model,
-                      include_tests=args.include_tests, ref=args.ref)
+                      include_tests=args.include_tests, ref=args.ref, full=args.full)
     print(json.dumps(info, indent=2))
 
 
@@ -101,6 +101,7 @@ def cmd_eval(args):
         rerank_model=args.rerank_model,
         with_answers=args.with_answers,
         with_agent=args.with_agent,
+        min_recall=args.min_recall,
         limit=args.limit,
         repo_filter=repo_filter,
     )
@@ -116,6 +117,7 @@ def main(argv=None):
     p_index.add_argument("--embed-model", default=None, help=f"default: {config.EMBED_MODEL} ('hashing' = offline)")
     p_index.add_argument("--include-tests", action="store_true", help="also index test files")
     p_index.add_argument("--ref", default=None, help="commit sha to pin to (default: latest)")
+    p_index.add_argument("--full", action="store_true", help="rebuild from scratch instead of reusing unchanged chunks")
     p_index.set_defaults(func=cmd_index)
 
     for command_name, func, help_text in [
@@ -151,13 +153,15 @@ def main(argv=None):
 
     p_eval = sub.add_parser("eval", help="score retrieval on the eval question set")
     p_eval.add_argument("--questions", default="eval/questions.jsonl")
-    p_eval.add_argument("--configs", default=None, help="comma list, default A,B,B2,C0,C,D")
+    p_eval.add_argument("--configs", default=None, help="comma list, default A,B,B2,C0,C,D,L")
     p_eval.add_argument("--repos", default=None, help="comma list of owner/name to keep")
     p_eval.add_argument("--limit", type=int, default=None, help="only the first N questions (quick check)")
     p_eval.add_argument("--k", type=int, default=config.TOP_K)
     p_eval.add_argument("--embed-model", default=None)
     p_eval.add_argument("--rerank-model", default=None, help=f"default {config.RERANK_MODEL} ('none' = skip)")
     p_eval.add_argument("--with-answers", action="store_true", help="also ask Ollama and score citations (slow)")
+    p_eval.add_argument("--min-recall", type=float, default=None,
+                        help="fail (exit 1) if the last config's Recall@k is below this, e.g. 0.8. used by CI")
     p_eval.add_argument("--with-agent", action="store_true", help="also run the agent and score its citations (slower)")
     p_eval.set_defaults(func=cmd_eval)
 

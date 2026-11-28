@@ -14,6 +14,7 @@ interface ComposerProps {
   onStop: () => void;
   working: boolean;
   notice: string | null; // e.g. "Ollama isn't running"
+  agentAvailable: boolean; // a public demo can turn agent mode off
 }
 
 const MAX_QUESTION_CHARS = 500; // same limit as the server
@@ -21,6 +22,7 @@ const MAX_QUESTION_CHARS = 500; // same limit as the server
 // the question box at the bottom
 export function Composer(props: ComposerProps) {
   const { repo, mode, onModeChange, question, onQuestionChange, onSubmit, onStop, working, notice } = props;
+  const { agentAvailable } = props;
   const formRef = useRef<HTMLFormElement>(null);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -63,25 +65,29 @@ export function Composer(props: ComposerProps) {
         />
 
         <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
-          <fieldset>
-            <legend className="text-[13px] font-medium">How to answer</legend>
-            <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
-              <ModeOption
-                value="ask"
-                current={mode}
-                onChange={onModeChange}
-                title="Ask"
-                detail="one search, fast"
-              />
-              <ModeOption
-                value="agent"
-                current={mode}
-                onChange={onModeChange}
-                title="Agent"
-                detail="several searches, slower"
-              />
-            </div>
-          </fieldset>
+          {agentAvailable ? (
+            <fieldset>
+              <legend className="text-[13px] font-medium">How to answer</legend>
+              <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
+                <ModeOption
+                  value="ask"
+                  current={mode}
+                  onChange={onModeChange}
+                  title="Ask"
+                  detail="one search, fast"
+                />
+                <ModeOption
+                  value="agent"
+                  current={mode}
+                  onChange={onModeChange}
+                  title="Agent"
+                  detail="several searches, slower"
+                />
+              </div>
+            </fieldset>
+          ) : (
+            <p className="text-[13px] text-muted">One search per question. Agent mode is off on this server.</p>
+          )}
 
           {working ? (
             <button

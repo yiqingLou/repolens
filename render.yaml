@@ -1,0 +1,24 @@
+# Render Blueprint: Render dashboard -> New -> Blueprint -> pick this repo.
+# It builds the Dockerfile and runs it on the free plan (512 MB, sleeps after 15 min idle).
+services:
+  - type: web
+    name: repolens
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      # Any OpenAI-compatible API works. Groq and Google Gemini both have free tiers.
+      #   Groq:   https://api.groq.com/openai/v1
+      #   Gemini: https://generativelanguage.googleapis.com/v1beta/openai
+      - key: REPOLENS_LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      # Render asks for these two when you create the Blueprint. They are never stored in git.
+      - key: REPOLENS_LLM_API_KEY
+        sync: false
+      - key: REPOLENS_LLM_MODEL
+        sync: false
+      # Render sits in front of the app as a proxy, so the visitor's IP is in X-Forwarded-For
+      - key: REPOLENS_TRUST_PROXY
+        value: "on"

@@ -1,0 +1,9 @@
+# Repos indexed into the Docker image at build time, one owner/name per line.
+# Free hosts wipe the disk on every restart, so the demo ships with its index baked in.
+psf/requests
+pallets/flask
+pallets/click
+encode/httpx
+fastapi/fastapi
+expressjs/express
+honojs/hono

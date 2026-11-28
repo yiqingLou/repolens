@@ -8,6 +8,8 @@ modes:
   graph          hybrid-rerank + call graph (default):
                    1. callers/callees of the top 10 fused hits join the rerank candidates
                    2. "who calls X" / "what does X call" questions get answered straight from the graph
+  keyword-graph  BM25 + call graph only. no embedding model, no reranker -> runs on a tiny server.
+                 (an index built with REPOLENS_EMBED_MODEL=none always behaves like this)
 """
 
 import re
@@ -190,6 +192,16 @@ def _retrieve(url, question, strategy, mode, top_k, rerank_model, timings):
         raise RuntimeError(f"{owner}/{name} isn't indexed with strategy '{strategy}' yet. run `index` first")
     index_info = manifest[collection]
 
+    # lite indexes (REPOLENS_EMBED_MODEL=none) have no vectors: every mode then runs on keywords alone
+    has_vectors = index_info["embed_model"] != "none"
+    if mode == "vector" and not has_vectors:
+        raise RuntimeError("this index was built in lite mode (no vectors). use --mode bm25 or keyword-graph")
+    # keyword-graph = BM25 + call graph and nothing else: no embedding model, no reranker
+    use_vectors = has_vectors and mode != "keyword-graph"
+    if mode == "keyword-graph":
+        rerank_model = "none"
+        mode = "graph"
+
     # no graph (fixed chunks, or an index from before week 3) -> graph mode quietly becomes hybrid-rerank
     if mode == "graph" and not graph.exists(collection):
         mode = "hybrid-rerank"
@@ -207,7 +219,9 @@ def _retrieve(url, question, strategy, mode, top_k, rerank_model, timings):
         timings["bm25_ms"] = (time.perf_counter() - started_at) * 1000
 
     else:
-        vector_hits = _vector_search(collection, question, index_info["embed_model"], config.CANDIDATES)
+        vector_hits = []
+        if use_vectors:
+            vector_hits = _vector_search(collection, question, index_info["embed_model"], config.CANDIDATES)
         after_vector = time.perf_counter()
         keyword_hits = _keyword_search(collection, question, config.CANDIDATES)
         after_keyword = time.perf_counter()

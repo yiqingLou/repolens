@@ -1,0 +1,57 @@
+name: Eval (real models)
+
+# The full benchmark with the real embedding model + reranker: 140 questions, 7 configs.
+# Takes a while, so it only runs when retrieval code or the question set changes,
+# or when you press "Run workflow" on the Actions tab.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - repolens/chunker.py
+      - repolens/retriever.py
+      - repolens/bm25.py
+      - repolens/graph.py
+      - repolens/reranker.py
+      - repolens/embedder.py
+      - repolens/evaluate.py
+      - eval/questions.jsonl
+      - .github/workflows/eval.yml
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # CPU-only PyTorch is ~200 MB instead of ~2 GB
+      - name: Install dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+
+      - name: Cache Hugging Face models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-models-minilm-v1
+
+      - name: Run the benchmark
+        run: python -m repolens eval
+
+      - name: Publish results on the run page
+        if: always()
+        run: cat eval/results/*.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Keep the result files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: eval/results/

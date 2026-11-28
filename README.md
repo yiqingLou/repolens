@@ -2,7 +2,7 @@
 
 Ask questions about any GitHub repo in plain English. Answers cite exact files and line numbers.
 
-> Status: **Week 4 — web app.** FastAPI backend with streaming answers + a Next.js chat UI. Deployment comes next.
+> Status: **Week 5 — ready to deploy.** Cloud LLM support, rate limiting, incremental indexing, CI, and a one-container public demo. See [DEPLOY.md](DEPLOY.md).
 
 Languages: **Python, JavaScript, TypeScript** (`.py .js .jsx .mjs .cjs .ts .tsx`).
 
@@ -46,6 +46,7 @@ Retrieval uses it two ways: neighbors of the top hits join the rerank candidates
 | `hybrid` | vector + BM25, merged with Reciprocal Rank Fusion |
 | `hybrid-rerank` | hybrid, then a cross-encoder re-scores the fused top 30 |
 | `graph` (default) | hybrid-rerank + call graph expansion + relationship-question routing; falls back to `hybrid-rerank` if the index has no graph |
+| `keyword-graph` | BM25 + call graph only: no embedding model, no reranker. Fits a tiny server. An index built with `REPOLENS_EMBED_MODEL=none` (lite mode) always behaves like this. |
 
 ### Chunking (`--strategy`)
 
@@ -57,7 +58,7 @@ Retrieval uses it two ways: neighbors of the top hits join the rerank candidates
 ### Agent mode
 
 `ask` retrieves once and answers. If that one retrieval misses, the answer is stuck with it.
-`agent` lets the LLM drive: it searches, reads whole functions, greps exact names, and looks up callers until it's confident. It uses Ollama tool calling, so it stays free and local.
+`agent` lets the LLM drive: it searches, reads whole functions, greps exact names, and looks up callers until it's confident. It uses tool calling, through local Ollama by default or any OpenAI-compatible cloud API.
 
 | Tool | Does |
 | --- | --- |
@@ -112,6 +113,37 @@ Design notes:
 
 Config: `REPOLENS_HOST`, `REPOLENS_PORT`, `REPOLENS_CORS_ORIGINS` (API); `NEXT_PUBLIC_API_URL` in `web/.env.local` (UI, see `web/.env.example`).
 
+## LLM providers
+
+All model calls go through `repolens/llm.py`, which speaks two dialects and translates both to one internal message format:
+
+| `REPOLENS_LLM_PROVIDER` | Talks to | Needs |
+| --- | --- | --- |
+| `ollama` (default) | a local model through Ollama | Ollama running |
+| `openai` | any OpenAI-compatible API (Groq, Google Gemini, OpenRouter, ...) | `REPOLENS_LLM_BASE_URL`, `REPOLENS_LLM_API_KEY`, `REPOLENS_LLM_MODEL` |
+
+Both support plain answers, streaming, and tool calling (agent mode). The prompt has a size budget (`REPOLENS_PROMPT_MAX_CHARS`): long snippets are cut and the lowest-ranked ones dropped, so a small local context window or a free tier's tokens-per-minute limit isn't blown.
+
+## Incremental indexing
+
+Re-indexing a repo only runs the embedding model on code that changed. Every chunk stores a hash of the exact text that was embedded:
+
+- same chunk id and same hash: left alone
+- same hash under a new id (the function moved because lines were added above it): the stored vector is copied, no model call
+- new hash: embedded
+- ids that no longer exist: deleted
+
+The keyword index and call graph are rebuilt every time (they need no model and take about a second). `python -m repolens index owner/name --full` forces a rebuild from scratch. In the UI, "Check GitHub for new commits" does an incremental re-index.
+
+## Rate limiting
+
+Off by default, so local use is never limited. With `REPOLENS_RATE_LIMIT=on` the API applies sliding-window limits kept in memory: per visitor (questions per minute and per day, searches per minute, repos added per day) and one shared daily budget of LLM calls, where an agent run costs 5 because it makes several calls. Refused requests get `429` with a `Retry-After` header and a message the UI shows as is. `REPOLENS_TRUST_PROXY=on` reads the visitor IP from `X-Forwarded-For`; it must only be on behind a real proxy, otherwise anyone can fake the header and dodge the limits.
+
+## CI
+
+- `.github/workflows/ci.yml` (every push): unit tests, web lint + build, and a retrieval regression gate that runs the two keyword configs on all 140 questions and fails if Recall@8 drops below 82%.
+- `.github/workflows/eval.yml` (when retrieval code or the question set changes, or on demand): the full benchmark with the real embedding model and reranker. The results table appears on the workflow run page.
+
 ## Setup
 
 ```bash
@@ -154,7 +186,7 @@ Options:
 - `--embed-model hashing`: offline toy embedder, no download; only for tests/CI
 - `--top-k N` on `search` / `ask`, `--max-steps N` on `agent`
 
-Environment variables (see `repolens/config.py`): `REPOLENS_DATA_DIR`, `REPOLENS_EMBED_MODEL`, `REPOLENS_RERANK_MODEL` (`none` to skip reranking, or `BAAI/bge-reranker-base` for a stronger one), `REPOLENS_OLLAMA_URL`, `REPOLENS_OLLAMA_MODEL`, `REPOLENS_OLLAMA_NUM_CTX`.
+Environment variables (see `repolens/config.py`): `REPOLENS_DATA_DIR`, `REPOLENS_EMBED_MODEL`, `REPOLENS_RERANK_MODEL` (`none` to skip reranking, or `BAAI/bge-reranker-base` for a stronger one), `REPOLENS_OLLAMA_URL`, `REPOLENS_OLLAMA_MODEL`, `REPOLENS_OLLAMA_NUM_CTX`. `REPOLENS_EMBED_MODEL=none` turns on lite mode (keyword + call graph, no models).
 
 ## Evaluation
 
@@ -168,6 +200,7 @@ Environment variables (see `repolens/config.py`): `REPOLENS_DATA_DIR`, `REPOLENS
 python -m repolens eval                                      # retrieval, all configs (~10-20 min first run)
 python -m repolens eval --configs C,D                        # does the call graph help? (watch the relationship slice)
 python -m repolens eval --configs D --limit 10               # quick check
+python -m repolens eval --embed-model none --rerank-model none --configs B2,L   # keyword configs only, no models, ~30 s
 python -m repolens eval --configs D --with-answers --with-agent   # ask vs agent answer quality (slow, needs Ollama)
 ```
 
@@ -175,16 +208,28 @@ A hit = a retrieved chunk in the same file whose lines overlap a ground-truth ra
 
 ### Results
 
-Fill in from `eval/results/` after running on your machine:
+140 questions, 7 repos, k = 8. The two keyword rows need no ML model, so they are exact and reproducible on any machine (CI re-runs them on every push). The rows that use the embedding model and reranker are produced by the `Eval (real models)` GitHub Actions workflow; copy them in from its run summary.
 
 | Config | Recall@1 | Recall@8 | MRR | p50 ms |
 | --- | --- | --- | --- | --- |
 | A. Fixed-size chunks + vector (baseline) | | | | |
 | B. AST chunks + vector | | | | |
-| B2. AST chunks + BM25 only | | | | |
+| B2. AST chunks + BM25 only | 51% | 85% | 0.630 | 1 |
 | C0. AST chunks + hybrid (RRF) | | | | |
 | C. AST chunks + hybrid + rerank | | | | |
 | D. C + call graph | | | | |
+| L. Lite: BM25 + call graph, no ML models | 62% | 87% | 0.703 | 2 |
+
+What the call graph adds on top of BM25 (B2 vs L), Recall@8 by question type:
+
+| Config | location (56) | understanding (49) | relationship (35) |
+| --- | --- | --- | --- |
+| B2 | 84% | 92% | 77% |
+| L | 84% | 90% | 89% |
+
+The gain is where it should be: "who calls X" / "what does X call" questions go from 77% to 89%, and Recall@1 overall from 51% to 62%. One understanding question got worse (a question worded like a relationship question was routed to the graph).
+
+A caveat on these numbers: the questions were written by reading the code, so their wording probably shares more vocabulary with the source than real users' questions would. That favors keyword search. Two thirds of the questions avoid naming the function they are about, which limits the effect but doesn't remove it.
 
 | Method | Answer hit | Cite prec. | Avg tool calls |
 | --- | --- | --- | --- |
@@ -211,16 +256,20 @@ repolens/
   reranker.py    cross-encoder reranker
   indexer.py     index side: chunk -> embed -> vectors + BM25 + call graph
   retriever.py   query side: vector / bm25 / hybrid (RRF) / hybrid-rerank / graph
-  llm.py         Ollama chat (with tool calling)
+  llm.py         LLM providers: Ollama + OpenAI-compatible (chat, streaming, tool calling)
   agent.py       tool-calling agent loop + its tools
   evaluate.py    eval runner + report
-  server.py      FastAPI: background indexing queue, search, streaming ask + agent
+  server.py      FastAPI: background indexing queue, search, streaming ask + agent, rate limits
+  ratelimit.py   sliding-window rate limiter
   cli.py         commands
 eval/
   questions.jsonl          140 questions, 7 repos (python, js, ts)
   validate_questions.py    ground-truth checker
 tests/
 web/                       Next.js UI (src/components, src/lib)
+deploy/starter_repos.txt   repos baked into the demo image
+Dockerfile, render.yaml    one-container public demo (see DEPLOY.md)
+.github/workflows/         CI + real-model eval
 ```
 
 ## Roadmap
@@ -229,5 +278,5 @@ web/                       Next.js UI (src/components, src/lib)
 - [x] Week 2: BM25 + RRF + reranker, 100-question eval set, configs A/B/C, agent mode
 - [x] Week 3: call graph + 1-hop expansion, JS/TS support, config D
 - [x] Week 4: FastAPI + Next.js UI
-- [ ] Week 5: incremental indexing, rate limits, CI evals, deploy
+- [x] Week 5: cloud LLM providers, incremental indexing, rate limits, CI evals, lite mode + Docker deploy
 - [ ] Week 6: launch

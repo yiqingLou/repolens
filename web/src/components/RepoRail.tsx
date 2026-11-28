@@ -9,10 +9,11 @@ interface RepoRailProps {
   selected: string | null;
   onSelect: (repo: string) => void;
   onAdd: (repo: string) => Promise<string | null>; // returns an error message, or null if it worked
+  canAdd: boolean; // false on a public demo that only serves pre-indexed repos
 }
 
 // left rail: the repos you can ask about, and a form to add another
-export function RepoRail({ repos, selected, onSelect, onAdd }: RepoRailProps) {
+export function RepoRail({ repos, selected, onSelect, onAdd, canAdd }: RepoRailProps) {
   const [draft, setDraft] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -38,7 +39,7 @@ export function RepoRail({ repos, selected, onSelect, onAdd }: RepoRailProps) {
 
       <nav aria-label="Repositories" className="min-h-0 flex-1 overflow-y-auto">
         {repos.length === 0 ? (
-          <p className="text-[13.5px] text-muted">No repos yet. Add one below.</p>
+          <p className="text-[13.5px] text-muted">{canAdd ? "No repos yet. Add one below." : "No repos yet."}</p>
         ) : (
           <ul className="space-y-0.5">
             {repos.map((repo) => (
@@ -50,44 +51,50 @@ export function RepoRail({ repos, selected, onSelect, onAdd }: RepoRailProps) {
         )}
       </nav>
 
-      <form onSubmit={handleSubmit} className="border-t border-rule pt-4">
-        <label htmlFor="add-repo" className="block text-[13px] font-medium">
-          Add a GitHub repo
-        </label>
-        <p id="add-repo-hint" className="text-[12.5px] text-muted">
-          Public repos. Python, JavaScript or TypeScript.
+      {canAdd ? (
+        <form onSubmit={handleSubmit} className="border-t border-rule pt-4">
+          <label htmlFor="add-repo" className="block text-[13px] font-medium">
+            Add a GitHub repo
+          </label>
+          <p id="add-repo-hint" className="text-[12.5px] text-muted">
+            Public repos. Python, JavaScript or TypeScript.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <input
+              id="add-repo"
+              name="repo"
+              type="text"
+              required
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setAddError(null);
+              }}
+              placeholder="owner/name"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="go"
+              aria-describedby={addError ? "add-repo-error" : "add-repo-hint"}
+              aria-invalid={addError ? true : undefined}
+              className="min-w-0 flex-1 border border-rule bg-paper px-2 py-1.5 font-mono text-[13px] placeholder:text-muted/70"
+            />
+            <button
+              type="submit"
+              className="shrink-0 border border-ink bg-paper px-3 py-1.5 text-[13px] font-medium hover:bg-ink hover:text-paper"
+            >
+              {adding ? "Adding" : "Add repo"}
+            </button>
+          </div>
+          <p id="add-repo-error" aria-live="polite" className="mt-1.5 min-h-[1.2em] text-[12.5px] text-bad">
+            {addError}
+          </p>
+        </form>
+      ) : (
+        <p className="border-t border-rule pt-4 text-[12.5px] text-muted">
+          This demo serves a fixed set of repos. Run RepoLens on your own machine to index any repo.
         </p>
-        <div className="mt-2 flex gap-2">
-          <input
-            id="add-repo"
-            name="repo"
-            type="text"
-            required
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              setAddError(null);
-            }}
-            placeholder="owner/name"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            enterKeyHint="go"
-            aria-describedby={addError ? "add-repo-error" : "add-repo-hint"}
-            aria-invalid={addError ? true : undefined}
-            className="min-w-0 flex-1 border border-rule bg-paper px-2 py-1.5 font-mono text-[13px] placeholder:text-muted/70"
-          />
-          <button
-            type="submit"
-            className="shrink-0 border border-ink bg-paper px-3 py-1.5 text-[13px] font-medium hover:bg-ink hover:text-paper"
-          >
-            {adding ? "Adding" : "Add repo"}
-          </button>
-        </div>
-        <p id="add-repo-error" aria-live="polite" className="mt-1.5 min-h-[1.2em] text-[12.5px] text-bad">
-          {addError}
-        </p>
-      </form>
+      )}
     </div>
   );
 }

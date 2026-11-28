@@ -83,7 +83,7 @@ def read_events(response):
 def test_health(client):
     body = client.get("/api/health").json()
     assert body["status"] == "ok"
-    assert set(body["llm"]) == {"reachable", "model", "model_installed"}
+    assert set(body["llm"]) == {"provider", "local", "reachable", "model", "model_installed"}
 
 
 def test_add_repo_indexes_in_background(client):

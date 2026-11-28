@@ -1,0 +1,12 @@
+# Lite server: keyword (BM25) + call graph search, cloud LLM. No PyTorch, no vector DB.
+# Used by the Dockerfile so the public demo fits a 512 MB free instance.
+# For the full stack (embeddings + reranker) use requirements.txt.
+tree-sitter>=0.23
+tree-sitter-python>=0.23
+tree-sitter-javascript>=0.23
+tree-sitter-typescript>=0.23
+rank-bm25>=0.2.2
+numpy>=1.26
+requests>=2.31
+fastapi>=0.115
+uvicorn>=0.30

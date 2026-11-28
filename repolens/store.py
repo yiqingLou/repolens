@@ -4,13 +4,16 @@ one collection per (repo, chunk strategy), e.g. "psf__requests__ast"
 """
 
 import atexit
+import hashlib
 import threading
 import uuid
 
-from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, PointStruct, VectorParams
+import numpy as np
 
 from repolens import config
+
+# qdrant is imported inside the functions that need it, not up here.
+# lite mode (REPOLENS_EMBED_MODEL=none) has no vectors at all, so it never pays for loading it
 
 _client = None
 _client_path = None
@@ -28,6 +31,7 @@ def get_client():
     if _client is not None and _client_path != wanted_path:
         _close_client()
     if _client is None:
+        from qdrant_client import QdrantClient
         config.qdrant_dir().mkdir(parents=True, exist_ok=True)
         _client = QdrantClient(path=wanted_path)
         _client_path = wanted_path
@@ -49,9 +53,17 @@ def collection_name(repo_key, strategy):
     return f"{repo_key}__{strategy}"
 
 
+def content_hash(chunk):
+    """fingerprint of exactly the text we embed. same text -> same hash -> same vector,
+        so on a re-index we can reuse the old vector instead of running the model again.
+        (line numbers aren't part of that text, so a function that just moved down still matches)"""
+    return hashlib.sha1(chunk.embedding_text().encode("utf-8")).hexdigest()
+
+
 def chunk_payload(chunk):
     """everything we need to show a hit later, without re-reading the file"""
     return {
+        "content_hash": content_hash(chunk),
         "chunk_id": chunk.chunk_id,
         "file_path": chunk.file_path,
         "start_line": chunk.start_line,
@@ -66,13 +78,58 @@ def chunk_payload(chunk):
 
 
 def recreate_collection(name, dim):
+    from qdrant_client.models import Distance, VectorParams
     client = get_client()
     if client.collection_exists(name):
         client.delete_collection(name)
     client.create_collection(name, vectors_config=VectorParams(size=dim, distance=Distance.COSINE))
 
 
+def collection_dim(name):
+    """vector size of an existing collection, or None if there isn't one"""
+    client = get_client()
+    if not client.collection_exists(name):
+        return None
+    return client.get_collection(name).config.params.vectors.size
+
+
+def stored_hashes(name):
+    """{chunk_id: content_hash} for everything in the collection (hash is None for pre-week-5 indexes)"""
+    client = get_client()
+    hashes = {}
+    next_offset = None
+    while True:
+        points, next_offset = client.scroll(collection_name=name, limit=1000, offset=next_offset,
+                                            with_payload=["content_hash"], with_vectors=False)
+        for point in points:
+            hashes[uuid.UUID(str(point.id)).hex] = (point.payload or {}).get("content_hash")
+        if next_offset is None:
+            break
+    return hashes
+
+
+def stored_vectors(name, chunk_ids, batch_size=256):
+    """{chunk_id: vector} for the given ids"""
+    client = get_client()
+    vectors = {}
+    id_list = list(chunk_ids)
+    for start in range(0, len(id_list), batch_size):
+        point_ids = [str(uuid.UUID(chunk_id)) for chunk_id in id_list[start:start + batch_size]]
+        for point in client.retrieve(collection_name=name, ids=point_ids, with_vectors=True, with_payload=False):
+            vectors[uuid.UUID(str(point.id)).hex] = np.asarray(point.vector, dtype=np.float32)
+    return vectors
+
+
+def delete_chunks(name, chunk_ids, batch_size=256):
+    from qdrant_client.models import PointIdsList
+    client = get_client()
+    id_list = [str(uuid.UUID(chunk_id)) for chunk_id in chunk_ids]
+    for start in range(0, len(id_list), batch_size):
+        client.delete(collection_name=name, points_selector=PointIdsList(points=id_list[start:start + batch_size]))
+
+
 def upsert_chunks(name, chunks, vectors, batch_size=256):
+    from qdrant_client.models import PointStruct
     client = get_client()
     points = []
     for chunk, vector in zip(chunks, vectors):
