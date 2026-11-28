@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+/*
+  Design tokens. The look borrows from a code-review printout:
+  white paper, navy ink, and the yellow that GitHub uses to highlight the lines a link points at.
+  That yellow is only ever used for "this is cited" - nothing else gets it.
+*/
+@theme {
+  --color-paper: #ffffff;
+  --color-wash: #f2f4f8;        /* side rail + code blocks */
+  --color-ink: #111a2e;         /* text */
+  --color-muted: #586178;       /* secondary text */
+  --color-rule: #d5dae4;        /* hairlines */
+  --color-link: #1c4ed8;        /* links + primary action */
+  --color-link-deep: #153aa8;
+  --color-mark: #fff2ab;        /* cited lines (the GitHub line-highlight yellow) */
+  --color-mark-edge: #d9a400;
+  --color-bad: #a8261d;
+  --color-good: #1a7446;
+
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", Menlo, monospace;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+/* one visible focus style everywhere, for keyboard users */
+:focus-visible {
+  outline: 2px solid var(--color-link);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* the little block that shows the answer is still being written */
+.caret {
+  display: inline-block;
+  width: 0.5em;
+  height: 1.05em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--color-ink);
+  animation: caret-blink 1s steps(2, start) infinite;
+}
+
+@keyframes caret-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret {
+    animation: none;
+  }
+
+  * {
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

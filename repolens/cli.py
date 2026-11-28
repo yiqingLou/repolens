@@ -6,6 +6,7 @@
   python -m repolens ask psf/requests "how does Session.send handle redirects?"
   python -m repolens agent psf/requests "who calls resolve_proxies and why?"
   python -m repolens list
+  python -m repolens serve                     # web API on http://127.0.0.1:8000
   python -m repolens eval                      # all configs on eval/questions.jsonl
   python -m repolens eval --configs B,C --limit 10
   python -m repolens eval --configs C --with-answers --with-agent   # agent vs single-shot ask
@@ -71,6 +72,12 @@ def cmd_agent(args):
     print(result["answer"])
 
 
+def cmd_serve(args):
+    from repolens.server import serve
+    print(f"RepoLens API on http://{args.host}:{args.port}  (docs at /docs)")
+    serve(host=args.host, port=args.port)
+
+
 def cmd_list(args):
     from repolens.indexer import load_manifest
     manifest = load_manifest()
@@ -133,6 +140,11 @@ def main(argv=None):
                          help="retrieval mode used by the search_code tool")
     p_agent.add_argument("--model", default=None, help=f"ollama model, default {config.OLLAMA_MODEL}")
     p_agent.set_defaults(func=cmd_agent)
+
+    p_serve = sub.add_parser("serve", help="start the web API (the Next.js app in web/ talks to it)")
+    p_serve.add_argument("--host", default=config.SERVER_HOST)
+    p_serve.add_argument("--port", type=int, default=config.SERVER_PORT)
+    p_serve.set_defaults(func=cmd_serve)
 
     p_list = sub.add_parser("list", help="show indexed repos")
     p_list.set_defaults(func=cmd_list)

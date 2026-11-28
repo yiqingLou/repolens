@@ -175,6 +175,11 @@ def retrieve(url, question, strategy="ast", mode=config.DEFAULT_MODE, top_k=conf
              rerank_model=None, timings=None):
     """returns the top_k hits (dicts with file_path, start_line, end_line, code, symbol, score, url).
         pass a dict as `timings` to get per-stage milliseconds back (the eval uses it)"""
+    with store.INDEX_LOCK:  # don't read an index while the web server is rewriting it
+        return _retrieve(url, question, strategy, mode, top_k, rerank_model, timings)
+
+
+def _retrieve(url, question, strategy, mode, top_k, rerank_model, timings):
     if mode not in config.MODES:
         raise RuntimeError(f"unknown mode '{mode}', pick one of {config.MODES}")
 

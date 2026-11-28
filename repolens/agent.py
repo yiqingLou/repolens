@@ -326,7 +326,7 @@ class RepoTools:
             text, locations = tool_function(**arguments)
         except TypeError as error:
             return f"error: bad arguments for {tool_name}: {error}", []
-        except RuntimeError as error:
+        except Exception as error:  # anything else (index being rebuilt, file vanished...) -> tell the model
             return f"error: {error}", []
         if len(text) > config.AGENT_TOOL_RESULT_CHARS:
             text = text[:config.AGENT_TOOL_RESULT_CHARS] + "\n... (truncated)"

@@ -4,6 +4,7 @@ one collection per (repo, chunk strategy), e.g. "psf__requests__ast"
 """
 
 import atexit
+import threading
 import uuid
 
 from qdrant_client import QdrantClient
@@ -13,6 +14,11 @@ from repolens import config
 
 _client = None
 _client_path = None
+
+# one lock for "reading or writing an index" (qdrant local mode, the bm25 pickle and the graph sqlite
+# aren't safe to read while they're being rewritten). the CLI is single-threaded so this costs nothing
+# there; the web server answers questions while another thread indexes, so it matters there.
+INDEX_LOCK = threading.RLock()
 
 
 def get_client():

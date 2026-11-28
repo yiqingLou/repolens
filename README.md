@@ -2,7 +2,7 @@
 
 Ask questions about any GitHub repo in plain English. Answers cite exact files and line numbers.
 
-> Status: **Week 3 — call graph, JavaScript / TypeScript support.** CLI only. Web UI comes next.
+> Status: **Week 4 — web app.** FastAPI backend with streaming answers + a Next.js chat UI. Deployment comes next.
 
 Languages: **Python, JavaScript, TypeScript** (`.py .js .jsx .mjs .cjs .ts .tsx`).
 
@@ -70,6 +70,48 @@ Retrieval uses it two ways: neighbors of the top hits join the rerank candidates
 
 Guard rails: max 6 tool rounds then a forced answer, repeated calls are blocked, tool output is capped so a 7B model's context doesn't overflow, and tool errors go back to the model as text instead of crashing.
 
+## Web app
+
+Two processes: the Python API (`repolens/server.py`, FastAPI) and the Next.js UI (`web/`).
+
+```bash
+# terminal 1 - API on http://127.0.0.1:8000  (interactive docs at /docs)
+python -m repolens serve
+
+# terminal 2 - UI on http://localhost:3000   (needs Node.js 20+)
+cd web
+npm install
+npm run dev
+```
+
+What the UI does:
+
+- Add a repo by name; it indexes in the background with a live progress bar
+- Ask in two modes: **Ask** (one search, streamed answer) or **Agent** (multi-step, each tool call shown as it happens)
+- Every `[file:lines]` citation in an answer is a link to those exact lines on GitHub, pinned to the indexed commit
+- The code that was searched is listed under each answer; cited snippets open with real line numbers
+- If Ollama isn't running, search still works: you get the matching code and a clear message instead of a blank page
+
+### API
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /api/health` | server status, and whether Ollama + the model are available |
+| `GET /api/repos` | indexed repos, plus ones in progress (`status`, `stage`, `progress`) |
+| `POST /api/repos` `{repo}` | queue a repo for indexing, returns `202` right away |
+| `POST /api/search` `{repo, question, mode?, top_k?}` | retrieval only, JSON |
+| `POST /api/ask` `{repo, question, mode?}` | streamed answer (Server-Sent Events): `meta`, `sources`, `token`..., `done` |
+| `POST /api/agent` `{repo, question}` | streamed agent run: `meta`, `step`..., `answer`, `done` |
+
+Design notes:
+
+- **Background indexing**: `POST /api/repos` only puts the repo on a queue. One worker thread indexes repos one at a time (embedding is CPU-bound, so two at once would just make both slow). The UI polls `GET /api/repos` for progress.
+- **Thread safety**: questions are answered while another thread is indexing. The slow part of indexing (chunking, embedding) touches nothing shared; the final writes (Qdrant, BM25, call graph, manifest) happen under one lock that retrieval also takes, so a search never sees a half-written index. The embedder and reranker lock per batch, because their tokenizer can't be called from two threads at once.
+- **Streaming**: retrieval runs before the stream starts, so a bad request is still a normal HTTP error. Sources are sent before the first token, so the UI can show code even if the LLM fails mid-answer.
+- **Input checks**: repo names must match GitHub's owner/name shape (no `..`, no leading `-`), questions are capped at 500 characters, and repos over 3000 source files are refused.
+
+Config: `REPOLENS_HOST`, `REPOLENS_PORT`, `REPOLENS_CORS_ORIGINS` (API); `NEXT_PUBLIC_API_URL` in `web/.env.local` (UI, see `web/.env.example`).
+
 ## Setup
 
 ```bash
@@ -98,6 +140,9 @@ python -m repolens ask psf/requests "how are redirects resolved?"
 python -m repolens agent psf/requests "who calls resolve_proxies and why?"
 
 python -m repolens list
+
+# web API (see "Web app" above)
+python -m repolens serve
 ```
 
 Indexes built before week 3 have no call graph (and week 1 ones no BM25): re-run `index` once. Without a graph, `graph` mode quietly behaves like `hybrid-rerank`.
@@ -169,11 +214,13 @@ repolens/
   llm.py         Ollama chat (with tool calling)
   agent.py       tool-calling agent loop + its tools
   evaluate.py    eval runner + report
+  server.py      FastAPI: background indexing queue, search, streaming ask + agent
   cli.py         commands
 eval/
   questions.jsonl          140 questions, 7 repos (python, js, ts)
   validate_questions.py    ground-truth checker
 tests/
+web/                       Next.js UI (src/components, src/lib)
 ```
 
 ## Roadmap
@@ -181,6 +228,6 @@ tests/
 - [x] Week 1: skeleton — clone, AST chunking, vector search, Ollama answers
 - [x] Week 2: BM25 + RRF + reranker, 100-question eval set, configs A/B/C, agent mode
 - [x] Week 3: call graph + 1-hop expansion, JS/TS support, config D
-- [ ] Week 4: FastAPI + Next.js UI
+- [x] Week 4: FastAPI + Next.js UI
 - [ ] Week 5: incremental indexing, rate limits, CI evals, deploy
 - [ ] Week 6: launch

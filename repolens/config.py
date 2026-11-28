@@ -70,6 +70,14 @@ GRAPH_SEEDS = 10              # expand the neighbors of the top 10 fused hits
 GRAPH_NEIGHBORS_PER_SEED = 2  # callers + callees each, per seed
 GRAPH_ROUTED_MAX = 5          # for "who calls X" questions, how many graph answers go straight to the top
 
+# web server
+SERVER_HOST = os.environ.get("REPOLENS_HOST", "127.0.0.1")
+SERVER_PORT = int(os.environ.get("REPOLENS_PORT", "8000"))
+# which websites may call the API from a browser (the Next.js dev server by default)
+CORS_ORIGINS = os.environ.get("REPOLENS_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+MAX_QUESTION_CHARS = 500
+MAX_INDEX_FILES = int(os.environ.get("REPOLENS_MAX_INDEX_FILES", "3000"))  # refuse giant repos on the server
+
 # skip junk folders / files we never want to index
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "__pycache__", "dist", "build", ".tox", ".mypy_cache"}
 MAX_FILE_BYTES = 300_000   # skip giant generated files

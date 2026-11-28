@@ -19,6 +19,11 @@ def parse_repo_url(url):
 
     owner = match.group(1)
     name = match.group(2)
+    # these end up in folder names and a git url, so be strict:
+    # must start with a letter/digit (blocks "..", ".", "-flag") and stay short
+    for part in (owner, name):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", part):
+            raise ValueError(f"not a valid GitHub owner/repo name: {part!r}")
     return owner, name
 
 

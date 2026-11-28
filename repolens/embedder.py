@@ -6,6 +6,7 @@ HashingEmbedder = offline fallback for tests / CI. bag-of-tokens, way worse, but
 
 import hashlib
 import re
+import threading
 from functools import lru_cache
 
 import numpy as np
@@ -25,11 +26,26 @@ class SentenceTransformerEmbedder:
             self.dim = self.model.get_sentence_embedding_dimension()
         self.name = model_name
 
-    def embed(self, texts, batch_size=32):
-        vectors = self.model.encode(
-            texts, batch_size=batch_size, normalize_embeddings=True, show_progress_bar=len(texts) > 200,
-        )
-        return np.asarray(vectors, dtype=np.float32)
+        # the tokenizer isn't safe to call from two threads at once (the web server does that:
+        # one thread indexing a repo, another answering a question). lock per batch, not per call,
+        # so a question only waits for one small batch instead of the whole repo
+        self.lock = threading.Lock()
+
+    def embed(self, texts, batch_size=32, on_progress=None):
+        all_vectors = []
+        total = len(texts)
+        for batch_start in range(0, total, batch_size):
+            batch_texts = texts[batch_start:batch_start + batch_size]
+            with self.lock:
+                batch_vectors = self.model.encode(
+                    batch_texts, batch_size=batch_size, normalize_embeddings=True, show_progress_bar=False,
+                )
+            all_vectors.append(np.asarray(batch_vectors, dtype=np.float32))
+            if on_progress:
+                on_progress(min(batch_start + batch_size, total), total)
+        if not all_vectors:
+            return np.zeros((0, self.dim), dtype=np.float32)
+        return np.concatenate(all_vectors, axis=0)
 
 
 class HashingEmbedder:
@@ -53,7 +69,7 @@ class HashingEmbedder:
                     tokens.append(part.lower())
         return tokens
 
-    def embed(self, texts, batch_size=32):
+    def embed(self, texts, batch_size=32, on_progress=None):
         all_vectors = np.zeros((len(texts), self.dim), dtype=np.float32)
         for row_index, text in enumerate(texts):
             for token in self._tokenize(text):

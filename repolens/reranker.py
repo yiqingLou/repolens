@@ -7,6 +7,7 @@ but also slower -> we only run it on the ~30 candidates that survived the first 
 analogy: the first round is skimming book titles, the reranker actually opens each book.
 """
 
+import threading
 from functools import lru_cache
 
 from repolens import config
@@ -18,6 +19,7 @@ class CrossEncoderReranker:
         print(f"[rerank] loading model {model_name} (first run downloads it)")
         self.model = CrossEncoder(model_name, max_length=512)
         self.name = model_name
+        self.lock = threading.Lock()  # same reason as the embedder: tokenizer isn't thread-safe
 
     def rerank(self, question, hits, top_k):
         if not hits:
@@ -27,7 +29,8 @@ class CrossEncoderReranker:
             doc_text = hit.get("embedding_text") or hit["code"]
             pairs.append((question, doc_text[:config.RERANK_MAX_CHARS]))
 
-        scores = self.model.predict(pairs, show_progress_bar=False)
+        with self.lock:
+            scores = self.model.predict(pairs, show_progress_bar=False)
 
         reranked = []
         for hit, score in zip(hits, scores):
