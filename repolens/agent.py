@@ -26,6 +26,7 @@ import time
 from repolens import bm25, config, graph, store
 from repolens.chunker import SUPPORTED_EXTENSIONS
 from repolens.indexer import load_manifest
+from repolens.llm import ToolCallRejected
 from repolens.repo import iter_source_files, parse_repo_url, repo_id
 
 AGENT_SYSTEM_PROMPT = """You are RepoLens Agent. You answer questions about the GitHub repository {repo} by exploring its code with tools.
@@ -43,6 +44,15 @@ Final answer rules:
 
 FORCE_ANSWER_PROMPT = ("You have used all your tool calls. Write the final answer now, using only what you found, "
                        "with [path:start-end] citations.")
+
+# used for the last call when the agent runs out of steps. no mention of tools on purpose (see _final_messages)
+FINAL_SYSTEM_PROMPT = """You are RepoLens. You answer a question about the GitHub repository {repo} from research notes.
+
+Rules:
+- Answer in a few sentences, based ONLY on the notes below.
+- Cite every claim as [path:start-end] using the real line numbers from the notes, e.g. [src/app/auth.py:12-40].
+- If the notes don't contain the answer, say so instead of guessing.
+- Write plain text. You cannot look anything else up."""
 
 TOOL_SCHEMAS = [
     {
@@ -387,6 +397,43 @@ def extract_tool_calls(reply):
     return []
 
 
+# ---------------------------------------------------------------- running out of steps
+
+def _final_messages(repo_name, question, findings):
+    """the conversation for the last "just answer now" call, rewritten as plain text.
+
+    why not reuse the real history: it is full of tool calls, and a model that has been calling tools for
+    4 rounds often tries to call one more. this request offers no tools, so groq then throws the whole
+    reply away (400 tool_use_failed) and the user gets an error instead of an answer.
+    notes in plain text + a prompt that never mentions tools makes that much less likely"""
+    note_blocks = []
+    for tool_name, arguments, result_text in findings:
+        arguments_text = json.dumps(arguments, sort_keys=True)
+        note_blocks.append(f"### {tool_name} {arguments_text}\n{result_text}")
+    notes = "\n\n".join(note_blocks)
+
+    user_text = f"Question: {question}\n\nResearch notes:\n\n{notes}\n\n{FORCE_ANSWER_PROMPT}"
+    return [
+        {"role": "system", "content": FINAL_SYSTEM_PROMPT.format(repo=repo_name)},
+        {"role": "user", "content": user_text},
+    ]
+
+
+def _fallback_answer(all_locations):
+    """last resort when the model can't produce a final answer: point at the code it looked at"""
+    unique_citations = []
+    for path, start_line, end_line in all_locations:
+        citation = f"[{path}:{start_line}-{end_line}]"
+        if citation not in unique_citations:
+            unique_citations.append(citation)
+
+    text = "I ran out of steps before I could write an answer."
+    if unique_citations:
+        text += " The most relevant code I looked at: " + ", ".join(unique_citations[:5]) + "."
+    text += " Try Ask mode, or a more specific question."
+    return text
+
+
 # ---------------------------------------------------------------- the loop
 
 def run_agent(url, question, max_steps=None, model=None, strategy="ast", mode=None, rerank_model=None,
@@ -403,12 +450,18 @@ def run_agent(url, question, max_steps=None, model=None, strategy="ast", mode=No
         {"role": "user", "content": question},
     ]
     steps = []
+    findings = []       # (tool_name, arguments, full result text), for the final answer if we run out of steps
     all_locations = []
     seen_calls = set()
     answer = None
 
     for step_number in range(1, max_steps + 1):
-        reply = chat_fn(messages, tools=TOOL_SCHEMAS, model=model)
+        try:
+            reply = chat_fn(messages, tools=TOOL_SCHEMAS, model=model)
+        except ToolCallRejected:
+            if not steps:
+                raise       # nothing found yet, so there is nothing to answer from
+            break           # the model wrote a broken tool call -> answer from what we already have
         tool_calls = extract_tool_calls(reply)
         if not tool_calls:
             answer = reply.get("content", "").strip()
@@ -428,6 +481,7 @@ def run_agent(url, question, max_steps=None, model=None, strategy="ast", mode=No
             else:
                 seen_calls.add(call_key)
                 result_text, locations = tools.run(tool_name, arguments)
+                findings.append((tool_name, arguments, result_text))
 
             all_locations.extend(locations)
             step_record = {"step": step_number, "tool": tool_name, "arguments": arguments,
@@ -446,9 +500,14 @@ def run_agent(url, question, max_steps=None, model=None, strategy="ast", mode=No
 
     if answer is None:
         # out of steps -> one last call without tools so it has to answer
-        messages.append({"role": "user", "content": FORCE_ANSWER_PROMPT})
-        reply = chat_fn(messages, tools=None, model=model)
-        answer = reply.get("content", "").strip()
+        final_messages = _final_messages(tools.repo_name, question, findings)
+        try:
+            reply = chat_fn(final_messages, tools=None, model=model)
+            answer = reply.get("content", "").strip()
+        except ToolCallRejected:
+            answer = ""
+        if not answer:
+            answer = _fallback_answer(all_locations)
 
     return {
         "answer": answer,

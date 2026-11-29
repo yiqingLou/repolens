@@ -11,7 +11,7 @@ from repolens import config, llm
 
 class FakeOpenAI(BaseHTTPRequestHandler):
     seen = []          # every request body, so tests can check what we sent
-    mode = "normal"    # "normal" | "rate_limited" | "bad_key"
+    mode = "normal"    # "normal" | "rate_limited" | "bad_key" | "tool_use_failed"
 
     def log_message(self, *args):
         pass
@@ -24,6 +24,9 @@ class FakeOpenAI(BaseHTTPRequestHandler):
             return self._reply(429, {"error": {"message": "slow down"}})
         if FakeOpenAI.mode == "bad_key":
             return self._reply(401, {"error": {"message": "invalid key"}})
+        if FakeOpenAI.mode == "tool_use_failed":
+            return self._reply(400, {"error": {"message": "Tool choice is none, but model called a tool",
+                                               "type": "invalid_request_error", "code": "tool_use_failed"}})
 
         if body.get("stream"):
             self.send_response(200)
@@ -114,6 +117,13 @@ def test_errors_become_readable_messages(cloud):
 
     cloud.mode = "bad_key"
     with pytest.raises(RuntimeError, match="rejected the API key"):
+        llm.chat([{"role": "user", "content": "q"}])
+
+
+def test_rejected_tool_call_has_its_own_error_type(cloud):
+    # groq does this when the model calls a tool in a request that offered none
+    cloud.mode = "tool_use_failed"
+    with pytest.raises(llm.ToolCallRejected, match="rejected a tool call"):
         llm.chat([{"role": "user", "content": "q"}])
 
 

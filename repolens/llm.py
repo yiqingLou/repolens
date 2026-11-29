@@ -27,6 +27,12 @@ Rules:
 - Be concise. Prefer pointing to the exact function over long explanations."""
 
 
+class ToolCallRejected(RuntimeError):
+    """the provider threw away the model's reply because of a tool call it didn't accept.
+    e.g. groq answers 400 "tool_use_failed" when the model writes a broken tool call, or calls a tool
+    in a request that didn't offer any. the agent catches this and recovers instead of showing an error"""
+
+
 def _provider():
     provider = config.LLM_PROVIDER
     if provider not in ("ollama", "openai"):
@@ -198,6 +204,8 @@ def _openai_request(messages, tools, model, timeout, stream):
         raise RuntimeError(f"{host} rejected the API key (REPOLENS_LLM_API_KEY).")
     if response.status_code == 404:
         raise RuntimeError(f"{host} doesn't know the model '{chosen_model}' (REPOLENS_LLM_MODEL).")
+    if response.status_code == 400 and "tool_use_failed" in response.text:
+        raise ToolCallRejected(f"{host} rejected a tool call the model wrote. Ask again, or use Ask mode.")
     if response.status_code >= 400:
         detail = response.text[:200].replace("\n", " ")
         raise RuntimeError(f"{host} answered with an error ({response.status_code}): {detail}")

@@ -148,3 +148,54 @@ def test_agent_forces_answer_after_max_steps(demo_repo):
     assert calls[-1] is None                       # final call had no tools
     assert result["steps"][1]["result_preview"].startswith("you already made this exact call")
     assert result["answer"] == "best guess [pkg/core.py:4-7]"
+
+
+def test_final_answer_call_gets_plain_text_notes(demo_repo):
+    seen = []
+
+    def stubborn_chat(messages, tools=None, model=None):
+        seen.append((tools, list(messages)))
+        if tools is None:
+            return {"content": "best guess [pkg/core.py:4-7]"}
+        return {"content": "", "tool_calls": [{"id": "call_1", "function": {"name": "grep",
+                                                                            "arguments": {"pattern": "def load"}}}]}
+
+    run_agent(demo_repo, "where is config loaded?", max_steps=2, chat_fn=stubborn_chat)
+    final_tools, final_messages = seen[-1]
+    assert final_tools is None
+    # no tool-call history in the last request, only plain text (groq rejects the reply otherwise)
+    assert [m["role"] for m in final_messages] == ["system", "user"]
+    assert not any(m.get("tool_calls") for m in final_messages)
+    assert "tool" not in final_messages[0]["content"].lower()
+    assert "where is config loaded?" in final_messages[1]["content"]
+    assert "def load_config" in final_messages[1]["content"]
+
+
+def test_agent_recovers_when_the_provider_rejects_a_tool_call(demo_repo):
+    from repolens.llm import ToolCallRejected
+
+    calls = []
+
+    def flaky_chat(messages, tools=None, model=None):
+        calls.append(tools)
+        if len(calls) == 1:
+            return {"content": "", "tool_calls": [{"function": {"name": "call_graph",
+                                                                "arguments": {"symbol": "load_config"}}}]}
+        raise ToolCallRejected("provider rejected a tool call")
+
+    result = run_agent(demo_repo, "who loads the config?", max_steps=4, chat_fn=flaky_chat)
+    # step 2 blew up -> it went straight to the final call, that blew up too -> fallback text, not an exception
+    assert len(calls) == 3 and calls[-1] is None
+    assert len(result["steps"]) == 1
+    assert result["answer"].startswith("I ran out of steps")
+    assert "[pkg/core.py:" in result["answer"]
+
+
+def test_agent_still_raises_if_the_first_call_is_rejected(demo_repo):
+    from repolens.llm import ToolCallRejected
+
+    def broken_chat(messages, tools=None, model=None):
+        raise ToolCallRejected("provider rejected a tool call")
+
+    with pytest.raises(ToolCallRejected):
+        run_agent(demo_repo, "q", chat_fn=broken_chat)

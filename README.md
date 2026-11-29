@@ -4,6 +4,10 @@
 
 Ask questions about any GitHub repo in plain English. Every answer cites the exact file and lines it came from, linked to GitHub at the indexed commit.
 
+**Live demo: https://repolens-ye48.onrender.com** (free hosting: the first visit after a quiet period takes about a minute to wake up)
+
+![RepoLens answering "Where are redirects handled?" for psf/requests, with file and line citations](docs/demo.jpg)
+
 - **Function-level indexing** with tree-sitter (Python, JavaScript, TypeScript), not fixed-size text chunks
 - **A call graph** built at index time, so "who calls this?" is a lookup instead of a guess
 - **Two answer modes**: one search then an answer, or an agent that explores the repo with tools
@@ -321,4 +325,4 @@ Dockerfile, render.yaml    one-container public demo (see DEPLOY.md)
 - [x] Week 3: call graph + 1-hop expansion, JS/TS support, config D
 - [x] Week 4: FastAPI + Next.js UI
 - [x] Week 5: cloud LLM providers, incremental indexing, rate limits, CI evals, lite mode + Docker deploy
-- [ ] Week 6: launch (README done; deploy + demo recording next)
+- [x] Week 6: launch README, public demo on Render
